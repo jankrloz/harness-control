@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { Hono } from "hono";
 import {
   ActionService,
@@ -34,7 +35,17 @@ import {
 } from "@harness-control/core";
 import type { DaemonRescanResponse, DaemonStatus } from "./daemon-client.js";
 
-export const SERVER_VERSION = "0.3.0";
+function readServerVersion(): string {
+  try {
+    const raw = fs.readFileSync(new URL("../../../package.json", import.meta.url), "utf8");
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    return typeof parsed.version === "string" && parsed.version ? parsed.version : "0.3.0";
+  } catch {
+    return "0.3.0";
+  }
+}
+
+export const SERVER_VERSION = readServerVersion();
 export const DEFAULT_SCAN_INTERVAL_MS = 30 * 60 * 1000;
 
 export interface DesktopNotificationPayload {

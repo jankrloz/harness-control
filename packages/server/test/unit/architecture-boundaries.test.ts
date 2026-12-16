@@ -125,6 +125,9 @@ describe("server K-Layered architecture boundaries", () => {
     expect(typeof serverExports.startDaemon).toBe("function");
     expect(typeof serverExports.NotificationEngine).toBe("function");
     expect(typeof serverExports.sendMacOsNotification).toBe("function");
-    expect(serverExports.SERVER_VERSION).toBe("0.3.0");
+    const pkg = JSON.parse(fs.readFileSync(path.join(SERVER_ROOT, "package.json"), "utf8")) as {
+      version: string;
+    };
+    expect(serverExports.SERVER_VERSION).toBe(pkg.version);
   });
 });

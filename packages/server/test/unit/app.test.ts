@@ -359,7 +359,7 @@ describe("server API", () => {
     expect(healthRes.status).toBe(200);
     const health = (await healthRes.json()) as { version: string; schedulerRunning: boolean };
     expect(health.version).toBe(SERVER_VERSION);
-    expect(SERVER_VERSION).toBe("0.3.0");
+    expect(SERVER_VERSION).toMatch(/^\d+\.\d+\.\d+/);
     expect(health.schedulerRunning).toBe(false);
 
     const invRes = await app.request("/api/inventory");
@@ -636,7 +636,7 @@ describe("server API", () => {
     try {
       const client = new DaemonClient("http://127.0.0.1:4318");
       const status = await client.getStatus();
-      expect(status?.version).toBe("0.3.0");
+      expect(status?.version).toBe(SERVER_VERSION);
 
       const profiles = await client.getProfiles();
       expect(profiles.profiles.length).toBeGreaterThan(0);
@@ -680,7 +680,7 @@ describe("server API", () => {
     const res = await app.request("/api/health");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { version: string; schedulerRunning: boolean };
-    expect(body.version).toBe("0.3.0");
+    expect(body.version).toBe(SERVER_VERSION);
     expect(body.schedulerRunning).toBe(false);
   });
 
