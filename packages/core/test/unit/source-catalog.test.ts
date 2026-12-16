@@ -2,16 +2,17 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { SourceCatalogPort } from "../../src/application/ports.js";
-import { SourceCatalogService } from "../../src/application/source-catalog-service.js";
-import type { SkillRecord } from "../../src/domain/index.js";
-import { ApmScanner, parseApmOutdatedOutput } from "../../src/infrastructure/apm-scanner.js";
-import { ConfigStore } from "../../src/infrastructure/config-store.js";
+import { ApmScanner } from "../../src/modules/apm/infrastructure/adapters/apm-scanner.adapter.js";
+import { SourceCatalogService } from "../../src/modules/inventory/application/services/source-catalog.service.js";
+import type { SourceCatalogPort } from "../../src/modules/inventory/domain/index.js";
 import {
   parseApmListJson,
   parseGeminiExtensionsOutput,
   parseNpxSkillsJson,
-} from "../../src/infrastructure/native-cli-adapter.js";
+} from "../../src/modules/inventory/infrastructure/adapters/native-cli.adapter.js";
+import type { SkillRecord } from "../../src/shared/domain/index.js";
+import { ConfigStore } from "../../src/shared/infrastructure/adapters/config-store.adapter.js";
+import { parseApmOutdatedOutput } from "../../src/shared/infrastructure/parsers/apm-outdated.parser.js";
 
 const tempDirs: string[] = [];
 

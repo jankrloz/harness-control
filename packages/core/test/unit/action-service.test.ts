@@ -2,10 +2,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ActionService } from "../../src/application/action-service.js";
-import type { CommandExecutorPort } from "../../src/application/ports.js";
-import type { SkillRecord } from "../../src/domain/index.js";
-import { ShellExecutor } from "../../src/infrastructure/shell-executor.js";
+import { ActionService } from "../../src/modules/actions/application/services/action.service.js";
+import type { CommandExecutorPort, SkillRecord } from "../../src/shared/domain/index.js";
+import { ShellExecutor } from "../../src/shared/infrastructure/adapters/shell-executor.adapter.js";
 
 const tempDirs: string[] = [];
 

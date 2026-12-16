@@ -2,15 +2,15 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { PrimitiveEntry } from "../../src/domain/index.js";
+import { UsageLogInspector } from "../../src/modules/inventory/infrastructure/adapters/usage-log-inspector.adapter.js";
+import type { ScannedHookDetails } from "../../src/modules/primitives/domain/index.js";
+import { scanPrimitives } from "../../src/modules/primitives/infrastructure/adapters/primitives-scanner.adapter.js";
 import {
   getSessionDetail,
-  scanPrimitives,
   scanSessions,
-  scanUsageMetrics,
-  type ScannedHookDetails,
-} from "../../src/infrastructure/extensions-scanner.js";
-import { UsageLogInspector } from "../../src/infrastructure/usage-inspector.js";
+} from "../../src/modules/telemetry/infrastructure/adapters/session-scanner.adapter.js";
+import { scanUsageMetrics } from "../../src/modules/telemetry/infrastructure/adapters/usage-metrics-scanner.adapter.js";
+import type { PrimitiveEntry } from "../../src/shared/domain/index.js";
 
 type HookRow = PrimitiveEntry & {
   readonly profile?: string;

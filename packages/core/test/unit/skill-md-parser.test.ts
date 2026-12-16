@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSkillMd } from "../../src/infrastructure/skill-md-parser.js";
+import { parseSkillMd } from "../../src/modules/inventory/infrastructure/parsers/skill-md.parser.js";
 
 describe("parseSkillMd", () => {
   it("extracts frontmatter metadata and splits body", () => {

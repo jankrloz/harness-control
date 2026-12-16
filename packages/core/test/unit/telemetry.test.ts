@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computeGlobalTelemetry } from "../../src/application/telemetry.js";
-import type { SkillRecord } from "../../src/domain/index.js";
+import { computeGlobalTelemetry } from "../../src/modules/telemetry/domain/services/global-telemetry.service.js";
+import type { SkillRecord } from "../../src/shared/domain/index.js";
 
 function makeSkill(
   id: string,
