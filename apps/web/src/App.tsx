@@ -19,14 +19,33 @@ import type {
   UsageDashboardSnapshot,
 } from "@harness-control/core";
 import type {
-  DaemonStatus,
   DiscoverResponse,
   DiscoverSkillEntry,
   InventoryResponse,
   SkillContentResponse,
 } from "@harness-control/server";
+import { ApmView } from "./components/ApmView.js";
+import { HooksAuditPanel } from "./components/HooksAuditPanel.js";
+import {
+  NotificationsCenterButton,
+  NotificationsCenterDrawer,
+} from "./components/NotificationsCenter.js";
+import { ProfilesManagerModal } from "./components/ProfilesManagerModal.js";
 import { ActionMenu } from "./components/ui/action-menu";
 import { FilterSelect } from "./components/ui/filter-select";
+import type {
+  ApmDependency,
+  ApmSnapshot,
+  DaemonRescanResponse,
+  ExtendedDaemonStatus,
+  HarnessProfileConfig,
+  HookCleanupRequest,
+  HookPrimitiveEntry,
+  HooksResponse,
+  NotificationItem,
+  OutdatedNotification,
+  ProfilesResponse,
+} from "./lib/contracts.js";
 import {
   AlertTriangle,
   ArrowDown,
@@ -66,6 +85,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  UserCog,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { HarnessIcon } from "./HarnessIcon.js";
@@ -79,6 +99,7 @@ type ViewId =
   | "home"
   | "inventory"
   | "cleanup"
+  | "apm"
   | "discover"
   | "tokens"
   | "projects"
@@ -119,8 +140,18 @@ async function apiPost<T>(url: string, body: unknown): Promise<T> {
   return (await res.json()) as T;
 }
 
+async function apiPut<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${url}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return (await res.json()) as T;
+}
+
 const client = {
-  getStatus: () => apiGet<DaemonStatus>("/api/health"),
+  getStatus: () => apiGet<ExtendedDaemonStatus>("/api/health"),
   getInventory: (refresh = false) =>
     apiGet<InventoryResponse>(`/api/inventory${refresh ? "?refresh=true" : ""}`),
   getDiscover: (q: string, mode: "trending" | "search") =>
@@ -175,6 +206,24 @@ const client = {
   revealPath: (targetPath: string) =>
     apiPost<{ ok: boolean }>("/api/system/reveal", { path: targetPath }),
   getUsageMetrics: () => apiGet<UsageDashboardSnapshot>("/api/usage-metrics"),
+  getProfiles: () => apiGet<ProfilesResponse>("/api/profiles"),
+  saveProfiles: (profiles: readonly HarnessProfileConfig[]) =>
+    apiPut<{ saved: true } & ProfilesResponse>("/api/profiles", { profiles }),
+  getHooks: (refresh = false) =>
+    apiGet<HooksResponse>(`/api/hooks${refresh ? "?refresh=true" : ""}`),
+  previewHookCleanup: (req: HookCleanupRequest) =>
+    apiPost<import("./lib/contracts.js").HookCleanupPreview>("/api/hooks/cleanup/preview", req),
+  executeHookCleanup: (req: HookCleanupRequest) =>
+    apiPost<ActionResult>("/api/hooks/cleanup/execute", req),
+  getApm: (refresh = false) => apiGet<ApmSnapshot>(`/api/apm${refresh ? "?refresh=true" : ""}`),
+  getNotifications: (refresh = false) =>
+    apiGet<OutdatedNotification>(`/api/notifications${refresh ? "?refresh=true" : ""}`),
+  ackNotifications: (req: { ids?: string[]; all?: boolean }) =>
+    apiPost<{ acknowledgedIds: readonly string[]; notifications: OutdatedNotification }>(
+      "/api/notifications/ack",
+      req,
+    ),
+  rescanDaemon: () => apiPost<DaemonRescanResponse>("/api/daemon/rescan", {}),
 };
 
 const PRIMITIVE_NAV: readonly { id: PrimitiveKind; label: string; enabled: boolean }[] = [
@@ -190,6 +239,7 @@ const VIEW_TITLES: Record<ViewId, string> = {
   home: "Home",
   inventory: "Skills",
   cleanup: "Cleanup",
+  apm: "APM Packages",
   discover: "Discover",
   tokens: "Token Usage",
   projects: "Projects & Drift",
@@ -202,6 +252,7 @@ const VIEW_SUBTITLES: Record<ViewId, string> = {
   home: "Workspace overview and quick health actions",
   inventory: "Installed skills across global and project harnesses",
   cleanup: "Broken symlinks, duplicates, and redundant copies",
+  apm: "User and project apm.yml manifests, locks, and updates",
   discover: "Search and install skills via native package managers",
   tokens: "Context footprint, active usage, and model cost",
   projects: "Project workspaces and cross-harness drift",
@@ -301,6 +352,7 @@ const VIEW_ICONS: Record<ViewId, typeof Layers> = {
   home: Home,
   inventory: Layers,
   cleanup: Sparkles,
+  apm: Boxes,
   discover: Compass,
   tokens: Cpu,
   projects: FolderGit2,
@@ -311,7 +363,7 @@ const VIEW_ICONS: Record<ViewId, typeof Layers> = {
 
 export function App() {
   const [data, setData] = useState<InventoryResponse | null>(null);
-  const [daemonStatus, setDaemonStatus] = useState<DaemonStatus | null>(null);
+  const [daemonStatus, setDaemonStatus] = useState<ExtendedDaemonStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<ViewId>("home");
@@ -323,6 +375,9 @@ export function App() {
   >(() => new Set());
   const [showEmptyHarnesses, setShowEmptyHarnesses] = useState(false);
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | "all">("all");
+  const [profileFilter, setProfileFilter] = useState<string>("all");
+  const [profilesData, setProfilesData] = useState<ProfilesResponse | null>(null);
+  const [profilesModalOpen, setProfilesModalOpen] = useState(false);
   const [scopeFilter, setScopeFilter] = useState<"all" | "global" | "project">("all");
   const [authorFilter, setAuthorFilter] = useState<string>("all");
   const [managerFilter, setManagerFilter] = useState<string>("all");
@@ -378,6 +433,12 @@ export function App() {
   );
   const [cleanupExecuting, setCleanupExecuting] = useState(false);
   const [primitivesData, setPrimitivesData] = useState<PrimitivesSnapshot | null>(null);
+  const [hooksData, setHooksData] = useState<HooksResponse | null>(null);
+  const [apmData, setApmData] = useState<ApmSnapshot | null>(null);
+  const [apmLoading, setApmLoading] = useState(false);
+  const [notificationsData, setNotificationsData] = useState<OutdatedNotification | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [rescanningNotifications, setRescanningNotifications] = useState(false);
   const [primitiveTab, setPrimitiveTab] = useState<"mcp" | "command" | "prompt" | "hook" | "lsp">(
     "mcp",
   );
@@ -429,17 +490,38 @@ export function App() {
     document.title = `${VIEW_TITLES[view]} | harness-control`;
   }, [view]);
 
+  const refreshApm = useCallback(async (refresh = false) => {
+    setApmLoading(true);
+    try {
+      const res = await client.getApm(refresh);
+      setApmData(res);
+    } catch {
+      // Ignore if endpoint unavailable
+    } finally {
+      setApmLoading(false);
+    }
+  }, []);
+
   const load = useCallback(async (refresh = false) => {
     try {
       setLoading(true);
       setError(null);
-      const [res, status] = await Promise.all([
+      if (refresh) {
+        await client.rescanDaemon().catch(() => undefined);
+      }
+      const [res, status, profilesRes, notifRes] = await Promise.all([
         client.getInventory(refresh),
         client.getStatus().catch(() => null),
+        client.getProfiles().catch(() => null),
+        client.getNotifications(refresh).catch(() => null),
       ]);
       setData(res);
       setDaemonStatus(status);
+      if (profilesRes) setProfilesData(profilesRes);
+      if (notifRes) setNotificationsData(notifRes);
       if (refresh) {
+        setHooksData(null);
+        setPrimitivesData(null);
         setLiveAnnouncement(`Rescan complete: ${res.snapshot.skills.length} skills discovered.`);
       }
     } catch (err) {
@@ -457,6 +539,10 @@ export function App() {
         .getStatus()
         .then(setDaemonStatus)
         .catch(() => setDaemonStatus(null));
+      void client
+        .getNotifications(false)
+        .then(setNotificationsData)
+        .catch(() => undefined);
     }, 15_000);
     return () => clearInterval(timer);
   }, [load]);
@@ -467,6 +553,15 @@ export function App() {
         .getPrimitives()
         .then(setPrimitivesData)
         .catch(() => undefined);
+    }
+    if (view === "primitives" && !hooksData) {
+      void client
+        .getHooks()
+        .then(setHooksData)
+        .catch(() => undefined);
+    }
+    if (view === "apm" && !apmData && !apmLoading) {
+      void refreshApm(false);
     }
     if (view === "sessions" && sessionsData.length === 0) {
       void client
@@ -480,7 +575,16 @@ export function App() {
         .then(setUsageMetricsData)
         .catch(() => undefined);
     }
-  }, [view, primitivesData, sessionsData.length, usageMetricsData]);
+  }, [
+    apmData,
+    apmLoading,
+    hooksData,
+    primitivesData,
+    refreshApm,
+    sessionsData.length,
+    usageMetricsData,
+    view,
+  ]);
 
   const cleanupKey = (c: Pick<CleanupCandidate, "category" | "skillId">) =>
     `${c.category}:${c.skillId}`;
@@ -630,6 +734,7 @@ export function App() {
         "home",
         "inventory",
         "cleanup",
+        "apm",
         "discover",
         "tokens",
         "projects",
@@ -637,9 +742,32 @@ export function App() {
         "sessions",
         "primitives",
       ];
+      if (root === "outdated" || root === "notifications") {
+        setNotificationsOpen(true);
+        return;
+      }
+      if (root === "profiles") {
+        setProfilesModalOpen(true);
+        return;
+      }
       if (root === "skills") {
         setView("inventory");
         setSelectedSkillId(parts[1] ?? null);
+        return;
+      }
+      if (root === "primitives") {
+        setView("primitives");
+        const tab = parts[1];
+        if (
+          tab === "mcp" ||
+          tab === "command" ||
+          tab === "prompt" ||
+          tab === "hook" ||
+          tab === "lsp"
+        ) {
+          setPrimitiveTab(tab);
+        }
+        if (!parts[2]) setSelectedPrimitive(null);
         return;
       }
       if (root && (validViews as readonly string[]).includes(root)) {
@@ -726,10 +854,29 @@ export function App() {
     );
   }, [data]);
 
+  const profileList = useMemo(() => {
+    const names = new Set<string>();
+    for (const p of profilesData?.profiles ?? []) {
+      names.add(p.name);
+    }
+    for (const s of data?.snapshot.skills ?? []) {
+      for (const e of s.exposures) {
+        if (e.profile) names.add(e.profile);
+      }
+    }
+    return Array.from(names).sort((a, b) => collator.compare(a, b));
+  }, [data, profilesData]);
+
   const filteredSkills: readonly SkillRecord[] = useMemo(() => {
     if (!data) return [];
     const list = data.snapshot.skills.filter((s) => {
       if (harnessFilter !== "all" && !s.exposures.some((e) => e.harnessId === harnessFilter)) {
+        return false;
+      }
+      if (
+        profileFilter !== "all" &&
+        !s.exposures.some((e) => (e.profile ?? "default") === profileFilter)
+      ) {
         return false;
       }
       if (scopeFilter !== "all" && !s.exposures.some((e) => e.scope === scopeFilter)) {
@@ -776,6 +923,7 @@ export function App() {
     harnessFilter,
     healthFilter,
     managerFilter,
+    profileFilter,
     scopeFilter,
     search,
     sortCol,
@@ -1094,6 +1242,7 @@ export function App() {
   const resetFilters = () => {
     setSearch("");
     setHarnessFilter("all");
+    setProfileFilter("all");
     setScopeFilter("all");
     setAuthorFilter("all");
     setManagerFilter("all");
@@ -1292,6 +1441,24 @@ export function App() {
           { label: "Head Messages", value: totalMsgs.toLocaleString(), icon: FileText },
         ];
       }
+      case "apm": {
+        const manifests = apmData?.manifests ?? [];
+        const lockedCount = manifests.filter((m) => m.hasLockfile).length;
+        return [
+          { label: "APM Manifests", value: String(apmData?.totalManifests ?? 0), icon: Boxes },
+          {
+            label: "Dependencies",
+            value: String(apmData?.totalDependencies ?? 0),
+            icon: Package,
+          },
+          {
+            label: "Outdated",
+            value: String(apmData?.outdatedCount ?? 0),
+            icon: AlertTriangle,
+          },
+          { label: "Locked Manifests", value: String(lockedCount), icon: CheckCircle2 },
+        ];
+      }
       case "primitives": {
         return [
           {
@@ -1305,21 +1472,22 @@ export function App() {
             icon: FileText,
           },
           {
-            label: "Prompts & Hooks",
-            value: String(
-              (primitivesData?.prompts.length ?? 0) + (primitivesData?.hooks.length ?? 0),
-            ),
+            label: "Hooks (Broken)",
+            value: `${hooksData?.total ?? primitivesData?.hooks.length ?? 0} (${hooksData?.brokenCount ?? 0})`,
             icon: Layers,
           },
           {
-            label: "LSP Servers",
-            value: String(primitivesData?.lsps.length ?? 0),
+            label: "Prompts & LSPs",
+            value: String(
+              (primitivesData?.prompts.length ?? 0) + (primitivesData?.lsps.length ?? 0),
+            ),
             icon: Cpu,
           },
         ];
       }
     }
   }, [
+    apmData,
     cleanupCandidates.length,
     cleanupPreview,
     cleanupQueue.length,
@@ -1329,6 +1497,7 @@ export function App() {
     duplicatesCount,
     filteredSkills,
     harnessFilter,
+    hooksData,
     primitivesData,
     sessionsData,
     tokensTab,
@@ -1598,7 +1767,7 @@ export function App() {
           </button>
           {!collapsedSidebarSections.has("maintain") && (
             <ul className="nav-list">
-              {(["cleanup", "projects", "discover", "sources"] as const).map((id) => {
+              {(["cleanup", "apm", "projects", "discover", "sources"] as const).map((id) => {
                 const Icon = VIEW_ICONS[id];
                 return (
                   <li key={id}>
@@ -1614,6 +1783,9 @@ export function App() {
                       </span>
                       {id === "cleanup" && cleanupCandidates.length > 0 && (
                         <span className="count-pill">{cleanupCandidates.length}</span>
+                      )}
+                      {id === "apm" && (apmData?.outdatedCount ?? 0) > 0 && (
+                        <span className="count-pill">{apmData?.outdatedCount}</span>
                       )}
                     </button>
                   </li>
@@ -1720,26 +1892,43 @@ export function App() {
           </nav>
         )}
 
-        <div className="panel" style={{ marginTop: "auto", padding: "8px 10px" }}>
-          <div className="nav-group-label" style={{ padding: 0, marginBottom: 4 }}>
-            Core Daemon
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 2 }}>
-            {daemonStatus && <span className="daemon-dot" aria-hidden="true" />}
-            <span className={`badge ${daemonStatus ? "ok" : "danger"}`}>
-              {daemonStatus ? "ONLINE" : "OFFLINE"}
+        <div style={{ display: "grid", gap: 8, marginTop: "auto" }}>
+          <button
+            type="button"
+            className="btn"
+            style={{ width: "100%", justifyContent: "space-between" }}
+            onClick={() => setProfilesModalOpen(true)}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+              <UserCog size={13} aria-hidden="true" />
+              <span>Profiles</span>
             </span>
-            {daemonStatus && (
-              <span className="mono" style={{ color: "var(--muted)" }}>
-                :{daemonStatus.port}
+            <span className="count-pill">
+              {profilesData?.profiles.length ?? profileList.length}
+            </span>
+          </button>
+
+          <div className="panel" style={{ padding: "8px 10px" }}>
+            <div className="nav-group-label" style={{ padding: 0, marginBottom: 4 }}>
+              Core Daemon
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 2 }}>
+              {daemonStatus && <span className="daemon-dot" aria-hidden="true" />}
+              <span className={`badge ${daemonStatus ? "ok" : "danger"}`}>
+                {daemonStatus ? "ONLINE" : "OFFLINE"}
               </span>
+              {daemonStatus && (
+                <span className="mono" style={{ color: "var(--muted)" }}>
+                  :{daemonStatus.port}
+                </span>
+              )}
+            </div>
+            {daemonStatus && (
+              <div className="mono" style={{ color: "var(--muted)", fontSize: 10.5 }}>
+                pid {daemonStatus.pid} · up {daemonStatus.uptimeSeconds}s
+              </div>
             )}
           </div>
-          {daemonStatus && (
-            <div className="mono" style={{ color: "var(--muted)", fontSize: 10.5 }}>
-              pid {daemonStatus.pid} · up {daemonStatus.uptimeSeconds}s
-            </div>
-          )}
         </div>
       </aside>
 
@@ -1766,6 +1955,33 @@ export function App() {
               </span>
             </div>
             <div className="toolbar">
+              {(view === "inventory" || view === "primitives") && profileList.length > 0 && (
+                <FilterSelect
+                  ariaLabel="Filter by harness profile"
+                  value={profileFilter}
+                  onValueChange={(v) => {
+                    setProfileFilter(v);
+                    setPage(0);
+                  }}
+                  options={[
+                    { value: "all", label: "All Profiles" },
+                    ...profileList.map((p) => ({ value: p, label: `@${p}` })),
+                  ]}
+                />
+              )}
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setProfilesModalOpen(true)}
+                title="Manage detected and custom harness profile directories"
+              >
+                <UserCog size={13} aria-hidden="true" />
+                <span>Profiles ({profilesData?.profiles.length ?? profileList.length})</span>
+              </button>
+              <NotificationsCenterButton
+                notifications={notificationsData}
+                onClick={() => setNotificationsOpen(true)}
+              />
               {view === "inventory" && (
                 <div className="chip-group" role="group" aria-label="Layout mode">
                   <button
@@ -2134,6 +2350,19 @@ export function App() {
                       options={[
                         { value: "all", label: "All Sources" },
                         ...authorList.map((a) => ({ value: a, label: a })),
+                      ]}
+                    />
+
+                    <FilterSelect
+                      ariaLabel="Filter by profile"
+                      value={profileFilter}
+                      onValueChange={(v) => {
+                        setProfileFilter(v);
+                        setPage(0);
+                      }}
+                      options={[
+                        { value: "all", label: "All Profiles" },
+                        ...profileList.map((p) => ({ value: p, label: `@${p}` })),
                       ]}
                     />
 
@@ -3507,7 +3736,10 @@ export function App() {
                     { id: "mcp", label: `MCP Servers (${primitivesData?.mcpServers.length ?? 0})` },
                     { id: "command", label: `Commands (${primitivesData?.commands.length ?? 0})` },
                     { id: "prompt", label: `Prompts (${primitivesData?.prompts.length ?? 0})` },
-                    { id: "hook", label: `Hooks (${primitivesData?.hooks.length ?? 0})` },
+                    {
+                      id: "hook",
+                      label: `Hooks (${hooksData?.total ?? primitivesData?.hooks.length ?? 0})`,
+                    },
                     { id: "lsp", label: `LSPs (${primitivesData?.lsps.length ?? 0})` },
                   ] as const
                 ).map((t) => (
@@ -3535,6 +3767,15 @@ export function App() {
                     onChange={(e) => setPrimitiveSearch(e.target.value)}
                   />
                   <div className="filter-group">
+                    <FilterSelect
+                      ariaLabel="Filter primitives by profile"
+                      value={profileFilter}
+                      onValueChange={setProfileFilter}
+                      options={[
+                        { value: "all", label: "All Profiles" },
+                        ...profileList.map((p) => ({ value: p, label: `@${p}` })),
+                      ]}
+                    />
                     <FilterSelect
                       ariaLabel="Filter by manager"
                       value={primitiveManagerFilter}
@@ -3572,6 +3813,44 @@ export function App() {
                   <div className="skeleton-row" />
                   <div className="skeleton-row" />
                 </div>
+              ) : primitiveTab === "hook" ? (
+                <HooksAuditPanel
+                  hooksResponse={hooksData}
+                  fallbackHooks={(primitivesData?.hooks ?? []) as readonly HookPrimitiveEntry[]}
+                  search={primitiveSearch}
+                  harnessFilter={harnessFilter}
+                  profileFilter={profileFilter}
+                  managerFilter={primitiveManagerFilter}
+                  onInspectHook={(hook) =>
+                    navigateWithTransition(() => setSelectedPrimitive(hook), "detail-heading")
+                  }
+                  onRevealPath={async (targetPath) => {
+                    await client.revealPath(targetPath);
+                  }}
+                  onPreviewHookCleanup={(req) => client.previewHookCleanup(req)}
+                  onExecuteHookCleanup={(req) => client.executeHookCleanup(req)}
+                  onCleanupDone={(res) => {
+                    const msg = res.success
+                      ? "Hook cleanup executed successfully."
+                      : `Hook cleanup failed: ${res.errors.join("; ")}`;
+                    setBanner(msg);
+                    setLiveAnnouncement(msg);
+                    if (res.success) {
+                      void client
+                        .getHooks(true)
+                        .then(setHooksData)
+                        .catch(() => undefined);
+                      void client
+                        .getPrimitives()
+                        .then(setPrimitivesData)
+                        .catch(() => undefined);
+                      void client
+                        .getNotifications(true)
+                        .then(setNotificationsData)
+                        .catch(() => undefined);
+                    }
+                  }}
+                />
               ) : primitiveTab === "mcp" ? (
                 (() => {
                   const q = primitiveSearch.trim().toLowerCase();
@@ -3778,12 +4057,12 @@ export function App() {
                       ? primitivesData.commands
                       : primitiveTab === "prompt"
                         ? primitivesData.prompts
-                        : primitiveTab === "hook"
-                          ? primitivesData.hooks
-                          : primitivesData.lsps;
+                        : primitivesData.lsps;
                   const q = primitiveSearch.trim().toLowerCase();
                   const list = rawList.filter((item) => {
                     if (harnessFilter !== "all" && item.harnessId !== harnessFilter) return false;
+                    const itemProfile = (item as HookPrimitiveEntry).profile ?? "default";
+                    if (profileFilter !== "all" && itemProfile !== profileFilter) return false;
                     if (
                       primitiveManagerFilter !== "all" &&
                       item.owningManager !== primitiveManagerFilter
@@ -4078,6 +4357,58 @@ export function App() {
                       <CopyableText text={selectedPrimitive.commandOrUrl} maxWidth="100%" />
                     </div>
                   )}
+
+                  {"hook" in selectedPrimitive &&
+                    (selectedPrimitive as HookPrimitiveEntry).hook &&
+                    (() => {
+                      const hk = (selectedPrimitive as HookPrimitiveEntry).hook!;
+                      return (
+                        <div className="panel" style={{ display: "grid", gap: 8, padding: 12 }}>
+                          <div
+                            style={{
+                              display: "flex",
+                              gap: 6,
+                              flexWrap: "wrap",
+                              alignItems: "center",
+                            }}
+                          >
+                            <span className="badge">{hk.event}</span>
+                            {hk.matcher && <span className="badge">matcher: {hk.matcher}</span>}
+                            {hk.toolGroup && <span className="badge ok">{hk.toolGroup}</span>}
+                            {hk.profile && <span className="badge">@{hk.profile}</span>}
+                            {(hk.broken || hk.targetExists === false) && (
+                              <span className="badge danger">Broken Target</span>
+                            )}
+                          </div>
+                          <div>
+                            <div
+                              className="nav-group-label"
+                              style={{ padding: 0, marginBottom: 4 }}
+                            >
+                              Command
+                            </div>
+                            <CopyableText text={hk.command} maxWidth="100%" />
+                          </div>
+                          {hk.targetPath && (
+                            <div
+                              className="mono"
+                              style={{
+                                fontSize: 12,
+                                color: hk.targetExists === false ? "var(--danger)" : "var(--muted)",
+                              }}
+                            >
+                              Target path: {hk.targetPath}{" "}
+                              {hk.targetExists === false ? "(missing on disk)" : "(exists)"}
+                            </div>
+                          )}
+                          {hk.configPath && (
+                            <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
+                              Config: {hk.configPath}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                   <div>
                     <div className="nav-group-label" style={{ padding: 0, marginBottom: 6 }}>
@@ -5876,6 +6207,24 @@ export function App() {
           </div>
         )}
 
+        {view === "apm" && (
+          <ApmView
+            apmData={apmData}
+            loading={apmLoading}
+            onRefresh={() => refreshApm(true)}
+            onRevealPath={async (targetPath) => {
+              await client.revealPath(targetPath);
+            }}
+            onUpgradeApm={(dep?: ApmDependency) => {
+              if (dep) {
+                void openUpgradePreview("skill", dep.name);
+              } else {
+                void openUpgradePreview("all");
+              }
+            }}
+          />
+        )}
+
         {view === "cleanup" && data && (
           <div style={{ display: "grid", gap: 14, minWidth: 0 }}>
             <section
@@ -6613,6 +6962,74 @@ export function App() {
             </div>
           )}
         </dialog>
+        <ProfilesManagerModal
+          open={profilesModalOpen}
+          onOpenChange={setProfilesModalOpen}
+          profiles={profilesData?.profiles ?? []}
+          configured={profilesData?.configured ?? []}
+          harnesses={data?.harnesses ?? []}
+          onSaveProfiles={async (next) => {
+            const res = await client.saveProfiles(next);
+            setProfilesData({ profiles: res.profiles, configured: res.configured });
+            setBanner(`Saved ${res.configured.length} custom harness profile(s).`);
+            void load(true);
+          }}
+          onRevealPath={async (targetPath) => {
+            await client.revealPath(targetPath);
+          }}
+        />
+        <NotificationsCenterDrawer
+          open={notificationsOpen}
+          onOpenChange={setNotificationsOpen}
+          notifications={notificationsData}
+          rescanning={rescanningNotifications}
+          onRescan={async () => {
+            setRescanningNotifications(true);
+            try {
+              const res = await client.rescanDaemon();
+              setNotificationsData(res.notifications);
+              await load(false);
+              setBanner(
+                `Rescan complete: ${res.skillsCount} skills · ${res.apmOutdatedCount} APM outdated · ${res.brokenHooksCount} broken hooks.`,
+              );
+            } finally {
+              setRescanningNotifications(false);
+            }
+          }}
+          onAcknowledge={async (req) => {
+            const res = await client.ackNotifications(req);
+            setNotificationsData(res.notifications);
+          }}
+          onInspectItem={(item: NotificationItem) => {
+            if (item.kind === "broken-hook") {
+              setPrimitiveTab("hook");
+              setView("primitives");
+              return;
+            }
+            if (item.kind === "outdated-apm") {
+              setView("apm");
+              return;
+            }
+            if (item.kind === "broken-symlink") {
+              setView("cleanup");
+              return;
+            }
+            setView("inventory");
+            if (item.itemId) setSelectedSkillId(item.itemId);
+          }}
+          onUpgradeItem={(item: NotificationItem) => {
+            setNotificationsOpen(false);
+            if (item.kind === "outdated-apm") {
+              void openUpgradePreview("all");
+              return;
+            }
+            if (item.itemId) {
+              void openUpgradePreview("skill", item.itemId);
+            } else {
+              void openUpgradePreview("all");
+            }
+          }}
+        />
       </main>
     </div>
   );
