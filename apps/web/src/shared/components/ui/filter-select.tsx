@@ -1,6 +1,6 @@
 import * as SelectPrimitive from "@radix-ui/react-select";
+import { cn } from "@shared/lib/utils";
 import { Check, ChevronDown } from "lucide-react";
-import { cn } from "../../lib/utils";
 
 export interface FilterSelectOption {
   readonly value: string;

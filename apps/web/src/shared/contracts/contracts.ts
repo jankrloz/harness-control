@@ -1,9 +1,12 @@
 import type {
   ActionResult,
+  CleanupActionChoice,
   DryRunPreview,
   HarnessId,
+  McpServerEntry,
   PrimitiveEntry,
   PrimitiveExposure,
+  RemoveTargetScope,
   SkillRecord,
 } from "@harness-control/core";
 import type { DaemonStatus } from "@harness-control/server";
@@ -219,3 +222,56 @@ export interface OutdatedResponse {
 }
 
 export interface HookCleanupExecuteResult extends ActionResult {}
+
+export type ViewId =
+  | "home"
+  | "inventory"
+  | "cleanup"
+  | "apm"
+  | "discover"
+  | "tokens"
+  | "projects"
+  | "sources"
+  | "sessions"
+  | "primitives";
+
+export type SortColumn = "name" | "author" | "manager" | "descTokens" | "fullTokens" | "projects";
+export type SortDirection = "ascending" | "descending";
+export type HealthFilter = "all" | "broken" | "drift" | "duplicates" | "unused" | "updates";
+export type ThemeMode = "dark" | "light";
+export type PrimitiveTabId = "mcp" | "command" | "prompt" | "hook" | "lsp";
+
+export type SelectedPrimitive = ({ readonly kind: "mcp" } & McpServerEntry) | PrimitiveEntry;
+
+export interface PrimitiveActionRequest {
+  readonly action: "upgrade" | "migrate-to-apm" | "remove";
+  readonly kind: "mcp" | "hook" | "command" | "lsp" | "prompt";
+  readonly name: string;
+  readonly harnessId?: string;
+  readonly owningManager?: string;
+  readonly scope?: "global" | "project" | "mixed";
+  readonly path?: string;
+  readonly source?: string;
+}
+
+export interface RemoveModalContext {
+  readonly scope: "skill" | "author";
+  readonly skillId?: string;
+  readonly author?: string;
+  readonly availableProjects: readonly string[];
+  readonly hasGlobal: boolean;
+  readonly targetScope: "all" | "global" | "project" | "selected-projects";
+  readonly selectedProjects: readonly string[];
+}
+
+export interface PreviewModalState {
+  readonly preview: DryRunPreview;
+  readonly execute: () => Promise<ActionResult>;
+  readonly removeContext?: RemoveModalContext;
+}
+
+export interface CleanupDecision {
+  readonly selected: boolean;
+  readonly action: CleanupActionChoice;
+  readonly targetScope: RemoveTargetScope;
+}
