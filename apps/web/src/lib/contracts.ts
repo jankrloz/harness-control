@@ -8,7 +8,7 @@ import type {
 } from "@harness-control/core";
 import type { DaemonStatus } from "@harness-control/server";
 
-export interface ExtendedDaemonStatus extends DaemonStatus {
+export type ExtendedDaemonStatus = DaemonStatus & {
   readonly lastPrimitivesScanAt?: string | null;
   readonly lastApmScanAt?: string | null;
   readonly lastUsageScanAt?: string | null;
@@ -19,7 +19,7 @@ export interface ExtendedDaemonStatus extends DaemonStatus {
   readonly schedulerRunning?: boolean;
   readonly scanIntervalMs?: number;
   readonly rescanInProgress?: boolean;
-}
+};
 
 export interface HarnessProfileConfig {
   readonly harnessId: HarnessId;
