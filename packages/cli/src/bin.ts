@@ -1,12 +1,20 @@
 #!/usr/bin/env node
-import type { DryRunPreview } from "@harness-control/core";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import type { DryRunPreview, HookCleanupMode, PrimitiveKind } from "@harness-control/core";
 import { startDaemon } from "@harness-control/server";
 import { Command } from "commander";
 import {
   connectOrStartDaemon,
+  expandUserPath,
+  getDaemonLogs,
   getDaemonStatus,
+  getLaunchAgentStatus,
+  installLaunchAgent,
   restartDaemon,
   stopDaemon,
+  toHookCleanupTarget,
+  uninstallLaunchAgent,
 } from "./daemon-bridge.js";
 import { launchTui } from "./tui.js";
 
@@ -110,15 +118,96 @@ daemonCmd
 
 daemonCmd
   .command("status")
-  .description("Check background daemon status")
-  .action(async () => {
-    const st = await getDaemonStatus();
+  .description("Check background daemon and LaunchAgent status")
+  .option("--json", "Output JSON")
+  .action(async (opts: { json?: boolean }) => {
+    const [st, agent] = await Promise.all([
+      getDaemonStatus(),
+      Promise.resolve(getLaunchAgentStatus()),
+    ]);
+    if (opts.json) {
+      console.log(JSON.stringify({ daemon: st, launchAgent: agent }, null, 2));
+      if (!st) process.exitCode = 1;
+      return;
+    }
     if (!st) {
       console.log("Daemon: OFFLINE");
       process.exitCode = 1;
+    } else {
+      console.log(`Daemon: ONLINE (pid ${st.pid}, port ${st.port}, uptime ${st.uptimeSeconds}s)`);
+    }
+    if (agent.supported) {
+      const agentState = agent.installed
+        ? agent.loaded
+          ? `installed & loaded${agent.pid ? ` (pid ${agent.pid})` : ""}`
+          : "installed (not loaded)"
+        : "not installed";
+      console.log(`LaunchAgent: ${agentState} [${agent.plistPath}]`);
+      console.log(`Logs: ${agent.logPath}`);
+    } else {
+      console.log("LaunchAgent: unsupported on this OS");
+    }
+  });
+
+daemonCmd
+  .command("install")
+  .description("Install and load macOS LaunchAgent for the background daemon")
+  .action(async () => {
+    const res = await installLaunchAgent();
+    console.log(`Installed LaunchAgent: ${res.plistPath}`);
+    console.log(`Logs: ${res.logPath} (stderr: ${res.errLogPath})`);
+    console.log(
+      `Status: ${res.status.loaded ? "loaded" : "not loaded"}${res.status.pid ? ` (pid ${res.status.pid})` : ""} | Daemon: ${res.daemonOnline ? "ONLINE" : "STARTING"}`,
+    );
+  });
+
+daemonCmd
+  .command("uninstall")
+  .description("Unload and remove the macOS LaunchAgent for the background daemon")
+  .action(async () => {
+    const res = await uninstallLaunchAgent();
+    console.log(
+      res.removed
+        ? `Uninstalled LaunchAgent: ${res.plistPath}`
+        : `LaunchAgent plist was not present (${res.plistPath}); ensured daemon is stopped.`,
+    );
+  });
+
+daemonCmd
+  .command("logs")
+  .description("Show or follow background daemon logs")
+  .option("-n, --lines <n>", "Number of lines to display", "80")
+  .option("-f, --follow", "Stream log output continuously")
+  .action(async (opts: { lines: string; follow?: boolean }) => {
+    const lineCount = Math.max(1, Number(opts.lines) || 80);
+    const tail = getDaemonLogs(lineCount);
+    if (opts.follow) {
+      const targets = [tail.logPath, tail.errLogPath].filter((p) => fs.existsSync(p));
+      if (targets.length === 0) {
+        console.log(`No daemon log files yet at ${tail.logPath}`);
+        return;
+      }
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn("tail", ["-n", String(lineCount), "-f", ...targets], {
+          stdio: "inherit",
+        });
+        child.on("exit", () => resolve());
+        child.on("error", reject);
+      });
       return;
     }
-    console.log(`Daemon: ONLINE (pid ${st.pid}, port ${st.port}, uptime ${st.uptimeSeconds}s)`);
+    if (tail.lines.length === 0 && tail.errLines.length === 0) {
+      console.log(`No daemon logs yet (${tail.logPath}).`);
+      return;
+    }
+    if (tail.lines.length > 0) {
+      console.log(`==> ${tail.logPath} <==`);
+      for (const line of tail.lines) console.log(line);
+    }
+    if (tail.errLines.length > 0) {
+      console.log(`==> ${tail.errLogPath} <==`);
+      for (const line of tail.errLines) console.log(line);
+    }
   });
 
 program
@@ -135,6 +224,7 @@ program
   .option("--json", "Output JSON")
   .option("--refresh", "Force a fresh scan")
   .option("--harness <id>", "Filter by harness ID")
+  .option("--profile <name>", "Filter by profile name")
   .option("--author <name>", "Filter by author")
   .option("--broken", "Only show skills with broken symlinks")
   .option("--drift", "Only show skills with project drift")
@@ -145,6 +235,7 @@ program
       json?: boolean;
       refresh?: boolean;
       harness?: string;
+      profile?: string;
       author?: string;
       broken?: boolean;
       drift?: boolean;
@@ -156,6 +247,9 @@ program
       let skills = [...res.snapshot.skills];
       if (opts.harness) {
         skills = skills.filter((s) => s.exposures.some((e) => e.harnessId === opts.harness));
+      }
+      if (opts.profile) {
+        skills = skills.filter((s) => s.exposures.some((e) => e.profile === opts.profile));
       }
       if (opts.author) {
         skills = skills.filter(
@@ -280,10 +374,15 @@ program
 program
   .command("remove <skillId>")
   .description("Preview or execute removal of a skill via its owning manager")
+  .option("--profile <name>", "Target a specific harness profile")
   .option("-y, --yes", "Execute after preview")
-  .action(async (skillId: string, opts: { yes?: boolean }) => {
+  .action(async (skillId: string, opts: { profile?: string; yes?: boolean }) => {
     const client = await connectOrStartDaemon();
-    const req = { skillId, confirmUnmanaged: Boolean(opts.yes) };
+    const req = {
+      skillId,
+      confirmUnmanaged: Boolean(opts.yes),
+      ...(opts.profile ? { profile: opts.profile } : {}),
+    };
     const preview = await client.previewRemove(req);
     printPreview(preview);
     if (!opts.yes) {
@@ -300,11 +399,12 @@ program
   .description("Preview or execute upgrades (all, by author, or single skill)")
   .option("--all", "Upgrade all skills")
   .option("--author <name>", "Upgrade all skills by author")
+  .option("--profile <name>", "Target a specific harness profile")
   .option("-y, --yes", "Execute after preview")
   .action(
     async (
       skillId: string | undefined,
-      opts: { all?: boolean; author?: string; yes?: boolean },
+      opts: { all?: boolean; author?: string; profile?: string; yes?: boolean },
     ) => {
       const client = await connectOrStartDaemon();
       const scope = opts.all ? "all" : opts.author ? "author" : "skill";
@@ -312,6 +412,7 @@ program
         scope,
         ...(opts.author ? { author: opts.author } : {}),
         ...(skillId ? { skillId } : {}),
+        ...(opts.profile ? { profile: opts.profile } : {}),
       } as const;
       const preview = await client.previewUpgrade(req);
       printPreview(preview);
@@ -422,6 +523,456 @@ program
     const result = await client.executeCleanup(queue);
     console.log(result.success ? "Cleanup executed." : `Errors: ${result.errors.join("; ")}`);
     process.exitCode = result.success ? 0 : 1;
+  });
+
+program
+  .command("primitives")
+  .description("List non-skill primitives (MCP servers, hooks, commands, LSPs, prompts)")
+  .option("--kind <kind>", "Filter by kind: mcp | hook | command | lsp | prompt")
+  .option("--harness <id>", "Filter by harness ID")
+  .option("--drift", "Only show drifted primitives")
+  .option("--json", "Output JSON")
+  .action(async (opts: { kind?: string; harness?: string; drift?: boolean; json?: boolean }) => {
+    const client = await connectOrStartDaemon();
+    const prims = await client.getPrimitives();
+    const validKinds = new Set<Exclude<PrimitiveKind, "skill">>([
+      "mcp",
+      "hook",
+      "command",
+      "lsp",
+      "prompt",
+    ]);
+    const kind =
+      opts.kind && validKinds.has(opts.kind as Exclude<PrimitiveKind, "skill">)
+        ? (opts.kind as Exclude<PrimitiveKind, "skill">)
+        : undefined;
+
+    if (opts.json && !kind && !opts.harness && !opts.drift) {
+      console.log(JSON.stringify(prims, null, 2));
+      return;
+    }
+
+    const matchEntry = (e: { harnessId: string; hasDrift: boolean }) =>
+      (!opts.harness || e.harnessId === opts.harness) && (!opts.drift || e.hasDrift);
+
+    const filtered = {
+      mcpServers:
+        !kind || kind === "mcp"
+          ? prims.mcpServers.filter(
+              (m) =>
+                (!opts.harness || m.harnesses.includes(opts.harness)) &&
+                (!opts.drift || m.hasDrift),
+            )
+          : [],
+      hooks: !kind || kind === "hook" ? prims.hooks.filter(matchEntry) : [],
+      commands: !kind || kind === "command" ? prims.commands.filter(matchEntry) : [],
+      lsps: !kind || kind === "lsp" ? prims.lsps.filter(matchEntry) : [],
+      prompts: !kind || kind === "prompt" ? prims.prompts.filter(matchEntry) : [],
+    };
+
+    if (opts.json) {
+      console.log(JSON.stringify({ scannedAt: prims.scannedAt, ...filtered }, null, 2));
+      return;
+    }
+
+    console.log(
+      `Primitives: MCP=${filtered.mcpServers.length} Hooks=${filtered.hooks.length} Commands=${filtered.commands.length} LSPs=${filtered.lsps.length} Prompts=${filtered.prompts.length}`,
+    );
+    for (const m of filtered.mcpServers) {
+      console.log(
+        `  [mcp]     ${m.name.padEnd(26)} ${m.transport.padEnd(6)} ${m.scope.padEnd(7)} [${m.harnesses.join(",")}]${m.hasDrift ? " [DRIFT]" : ""}`,
+      );
+    }
+    for (const group of [
+      ...filtered.hooks,
+      ...filtered.commands,
+      ...filtered.lsps,
+      ...filtered.prompts,
+    ]) {
+      console.log(
+        `  [${group.kind.padEnd(7)}] ${group.name.slice(0, 26).padEnd(26)} ${group.harnessId.padEnd(10)} ${group.scope.padEnd(7)} ${String(group.estimatedTokens).padStart(4)}t${group.hasDrift ? " [DRIFT]" : ""}`,
+      );
+    }
+  });
+
+program
+  .command("sessions")
+  .description("List recent AI harness transcripts or inspect one by path")
+  .option("--harness <id>", "Filter by harness ID")
+  .option("--limit <n>", "Maximum sessions to display", "25")
+  .option("--detail <transcriptPath>", "Inspect full messages and cost for a transcript path")
+  .option("--json", "Output JSON")
+  .action(async (opts: { harness?: string; limit: string; detail?: string; json?: boolean }) => {
+    const client = await connectOrStartDaemon();
+    if (opts.detail) {
+      const detail = await client.getSessionDetail(opts.detail, opts.harness ?? "claude");
+      if (opts.json) {
+        console.log(JSON.stringify(detail, null, 2));
+        return;
+      }
+      console.log(`${detail.title} [${detail.harnessId}]`);
+      console.log(
+        `Model: ${detail.model ?? "-"} | Prompts: ${detail.promptCount} | Tokens: ${detail.totalTokens.toLocaleString()} | Cost: $${detail.estimatedCostUsd.toFixed(4)}`,
+      );
+      console.log(`Path: ${detail.transcriptPath}\n`);
+      for (const msg of detail.messages.slice(-10)) {
+        console.log(`[${msg.role}] ${msg.content.replace(/\s+/g, " ").slice(0, 140)}`);
+      }
+      return;
+    }
+
+    const res = await client.getSessions();
+    let list = [...res.sessions];
+    if (opts.harness) {
+      list = list.filter((s) => s.harnessId === opts.harness);
+    }
+    const limit = Math.max(1, Number(opts.limit) || 25);
+    const sliced = list.slice(0, limit);
+    if (opts.json) {
+      console.log(JSON.stringify({ total: list.length, sessions: sliced }, null, 2));
+      return;
+    }
+    if (sliced.length === 0) {
+      console.log("No sessions discovered.");
+      return;
+    }
+    for (const s of sliced) {
+      console.log(
+        `[${s.harnessId.padEnd(10)}] ${s.title.slice(0, 42).padEnd(42)} ${(s.model ?? "-").slice(0, 22).padEnd(22)} msgs:${String(s.messageCount).padStart(3)} ${s.updatedAt.slice(0, 10)}`,
+      );
+    }
+    console.log(`\nShowing ${sliced.length} of ${list.length} session(s).`);
+  });
+
+program
+  .command("usage")
+  .description("Show token consumption and estimated cost across harnesses and models")
+  .option("--json", "Output JSON")
+  .action(async (opts: { json?: boolean }) => {
+    const client = await connectOrStartDaemon();
+    const metrics = await client.getUsageMetrics();
+    if (opts.json) {
+      console.log(JSON.stringify(metrics, null, 2));
+      return;
+    }
+    console.log(
+      `Usage: ${metrics.totalRequests} reqs | ${metrics.totalTokensProcessed.toLocaleString()} tokens | Cache Hit: ${metrics.cacheHitRatePct.toFixed(1)}% | Est Cost: $${metrics.estimatedCostUsd.toFixed(4)} (${metrics.activeDays} active days)`,
+    );
+    console.log("\nBy Harness:");
+    for (const h of metrics.byHarness) {
+      console.log(
+        `  ${h.harnessId.padEnd(14)} reqs=${String(h.requests).padStart(5)} in=${String(h.inputTokens).padStart(9)} out=${String(h.outputTokens).padStart(8)} cache=${String(h.cacheReadTokens).padStart(9)} $${h.estimatedCostUsd.toFixed(4)}`,
+      );
+    }
+    console.log("\nTop Models:");
+    for (const m of metrics.byModel.slice(0, 10)) {
+      console.log(
+        `  ${m.model.slice(0, 32).padEnd(32)} reqs=${String(m.requests).padStart(5)} $${m.estimatedCostUsd.toFixed(4)}`,
+      );
+    }
+  });
+
+const hooksCmd = program
+  .command("hooks")
+  .description("Audit cross-harness hooks, inspect broken targets, or safely remove a hook")
+  .option("--harness <id>", "Filter by harness ID")
+  .option("--profile <name>", "Filter by profile name")
+  .option("--tool <group>", "Filter by toolGroup (orca, vibe-island, tokenade, apm, ...)")
+  .option("--broken", "Only show hooks whose target binary/script is missing")
+  .option("--unused", "Only show unused or broken hooks")
+  .option("--refresh", "Force a fresh scan")
+  .option("--json", "Output JSON")
+  .action(
+    async (opts: {
+      harness?: string;
+      profile?: string;
+      tool?: string;
+      broken?: boolean;
+      unused?: boolean;
+      refresh?: boolean;
+      json?: boolean;
+    }) => {
+      const client = await connectOrStartDaemon();
+      const res = await client.getHooks({
+        ...(opts.refresh ? { refresh: true } : {}),
+        ...(opts.harness ? { harness: opts.harness } : {}),
+        ...(opts.profile ? { profile: opts.profile } : {}),
+        ...(opts.tool ? { tool: opts.tool } : {}),
+        ...(opts.broken ? { broken: true } : {}),
+        ...(opts.unused ? { unused: true } : {}),
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`Hooks: ${res.total} matched | ${res.brokenCount} broken target(s)`);
+      if (res.hooks.length === 0) {
+        console.log("No hooks matched the specified filters.");
+        return;
+      }
+      for (const h of res.hooks) {
+        const details = h.hook;
+        const tool = details?.toolGroup ?? "-";
+        const prof = h.profile ?? details?.profile ?? "default";
+        const event = details?.event ?? h.name;
+        const broken = Boolean(details?.broken || details?.targetExists === false);
+        const targetInfo = details?.targetPath ? ` -> ${details.targetPath}` : "";
+        console.log(
+          `${h.id}\n  [${h.harnessId}:${prof}] ${event} (${tool}) mgr=${h.owningManager}${broken ? " [BROKEN]" : ""}${targetInfo}`,
+        );
+        if (details?.command) {
+          console.log(`  cmd: ${details.command}`);
+        }
+      }
+    },
+  );
+
+hooksCmd
+  .command("remove <id>")
+  .description("Preview or execute safe removal/disable of a hook by ID")
+  .option("--disable", "Disable the hook instead of deleting it when supported")
+  .option("-y, --yes", "Execute cleanup after preview (confirms manual JSON/file edits)")
+  .action(async (id: string, opts: { disable?: boolean; yes?: boolean }) => {
+    const client = await connectOrStartDaemon();
+    const res = await client.getHooks({ refresh: false });
+    const hook =
+      res.hooks.find((h) => h.id === id) ??
+      (() => {
+        const byName = res.hooks.filter((h) => h.name === id);
+        return byName.length === 1 ? byName[0] : undefined;
+      })();
+
+    if (!hook) {
+      console.error(`Hook not found: ${id}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    const mode: HookCleanupMode = opts.disable ? "disable" : "remove";
+    const req = {
+      targets: [toHookCleanupTarget(hook)],
+      mode,
+      confirmManual: Boolean(opts.yes),
+    };
+    const preview = await client.previewHookCleanup(req);
+    printPreview(preview);
+    for (const item of preview.items) {
+      console.log(
+        `  plan: [${item.strategy}] ${item.description}${item.backupPath ? ` (backup: ${item.backupPath})` : ""}`,
+      );
+    }
+    if (!opts.yes) {
+      console.log("\nDry-run only. Re-run with --yes to execute.");
+      return;
+    }
+    const result = await client.executeHookCleanup(req);
+    console.log(result.success ? "Hook cleanup executed." : `Errors: ${result.errors.join("; ")}`);
+    process.exitCode = result.success ? 0 : 1;
+  });
+
+program
+  .command("apm")
+  .description(
+    "Inspect user-level and recursive project apm.yml/yaml manifests and outdated status",
+  )
+  .option("--outdated", "Only show outdated APM dependencies")
+  .option("--scope <scope>", "Filter by scope: user | project")
+  .option("--refresh", "Force a fresh APM scan")
+  .option("--json", "Output JSON")
+  .action(
+    async (opts: { outdated?: boolean; scope?: string; refresh?: boolean; json?: boolean }) => {
+      if (opts.scope && opts.scope !== "user" && opts.scope !== "project") {
+        console.error(`Invalid --scope '${opts.scope}'. Expected 'user' or 'project'.`);
+        process.exitCode = 1;
+        return;
+      }
+      const scope = opts.scope as "user" | "project" | undefined;
+      const client = await connectOrStartDaemon();
+      const apm = await client.getApm({
+        ...(opts.refresh ? { refresh: true } : {}),
+        ...(scope ? { scope } : {}),
+        ...(opts.outdated ? { outdated: true } : {}),
+      });
+      if (opts.json) {
+        console.log(JSON.stringify(apm, null, 2));
+        return;
+      }
+      console.log(
+        `APM: ${apm.totalManifests} manifest(s) | ${apm.totalDependencies} dep(s) | ${apm.outdatedCount} outdated`,
+      );
+      if (apm.manifests.length === 0) {
+        console.log("No apm.yml / apm.yaml manifests discovered.");
+      }
+      for (const m of apm.manifests) {
+        const deps = opts.outdated
+          ? m.dependencies.filter((d) => d.updateAvailable || d.status === "outdated")
+          : m.dependencies;
+        if (opts.outdated && deps.length === 0) continue;
+        console.log(
+          `\n[${m.scope}] ${m.name}${m.version ? `@${m.version}` : ""} — ${m.manifestPath} (${m.hasLockfile ? "locked" : "no-lock"}, ${m.totalDependencies} deps, ${m.outdatedCount} outdated)`,
+        );
+        for (const dep of deps) {
+          const cur = dep.currentVersion ?? dep.currentCommit ?? "-";
+          const lat = dep.latestVersion ?? dep.latestCommit;
+          const ver = lat && lat !== cur ? `${cur} -> ${lat}` : cur;
+          console.log(`  - ${dep.name.padEnd(28)} [${dep.status}] ${ver} (${dep.source})`);
+        }
+        if (!opts.outdated && m.mcpDependencies.length > 0) {
+          console.log(`  MCPs: ${m.mcpDependencies.map((d) => d.name).join(", ")}`);
+        }
+      }
+      if (apm.warnings.length > 0) {
+        console.log("\nWarnings:");
+        for (const w of apm.warnings) console.log(`  ! ${w}`);
+      }
+    },
+  );
+
+const profilesCmd = program
+  .command("profiles")
+  .description("List, add, or remove custom harness profile paths");
+
+profilesCmd
+  .command("list", { isDefault: true })
+  .description("List all discovered and custom harness profiles")
+  .option("--json", "Output JSON")
+  .action(async (opts: { json?: boolean }) => {
+    const client = await connectOrStartDaemon();
+    const res = await client.getProfiles();
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (res.profiles.length === 0) {
+      console.log("No harness profiles discovered.");
+      return;
+    }
+    for (const p of res.profiles) {
+      console.log(
+        `[${p.harnessId.padEnd(12)}] ${p.name.padEnd(18)} (${p.source}${p.envVar ? `:${p.envVar}` : ""}) ${p.exists ? "[exists] " : "[missing]"} ${p.path}`,
+      );
+    }
+  });
+
+profilesCmd
+  .command("add <harnessId> <name> <path>")
+  .description("Register a custom harness profile directory")
+  .action(async (harnessId: string, name: string, rawPath: string) => {
+    const client = await connectOrStartDaemon();
+    const resolvedPath = expandUserPath(rawPath);
+    const { configured } = await client.getProfiles();
+    const next = [
+      ...configured.filter((p) => !(p.harnessId === harnessId && p.name === name)),
+      { harnessId, name, path: resolvedPath },
+    ];
+    const saved = await client.saveProfiles(next);
+    console.log(
+      `Saved profile ${harnessId}:${name} -> ${resolvedPath} (${saved.profiles.length} total active profile(s)).`,
+    );
+  });
+
+profilesCmd
+  .command("remove <harnessId> <name>")
+  .description("Remove a custom harness profile configuration")
+  .action(async (harnessId: string, name: string) => {
+    const client = await connectOrStartDaemon();
+    const { configured } = await client.getProfiles();
+    const next = configured.filter((p) => !(p.harnessId === harnessId && p.name === name));
+    if (next.length === configured.length) {
+      console.error(`Custom profile not found: ${harnessId}:${name}`);
+      process.exitCode = 1;
+      return;
+    }
+    const saved = await client.saveProfiles(next);
+    console.log(
+      `Removed custom profile ${harnessId}:${name} (${saved.profiles.length} active profile(s) remaining).`,
+    );
+  });
+
+program
+  .command("outdated")
+  .description("Inspect outdated skills, outdated APM packages, broken hooks, and broken symlinks")
+  .option("--refresh", "Force a fresh scan")
+  .option("--ack", "Acknowledge all current notifications")
+  .option("--json", "Output JSON")
+  .action(async (opts: { refresh?: boolean; ack?: boolean; json?: boolean }) => {
+    const client = await connectOrStartDaemon();
+    const res = await client.getOutdated(Boolean(opts.refresh));
+    const notifications = opts.ack
+      ? (await client.ackNotifications({ all: true })).notifications
+      : res.notifications;
+
+    if (opts.json) {
+      console.log(JSON.stringify({ ...res, notifications }, null, 2));
+      return;
+    }
+
+    console.log(
+      `Outdated & Health: ${res.totalOutdated} issue(s) | skills=${res.skills.length} apm=${res.apm.length} brokenHooks=${res.brokenHooks.length} brokenSymlinks=${res.brokenSymlinks.length} | unreadNotifications=${notifications.unreadCount}`,
+    );
+    if (res.skills.length > 0) {
+      console.log("\nOutdated Skills:");
+      for (const s of res.skills) {
+        const cur = s.provenance.updateStatus.localVersion ?? "-";
+        const lat = s.provenance.updateStatus.remoteVersion ?? "latest";
+        console.log(`  - ${s.name.padEnd(28)} [${s.provenance.owningManager}] ${cur} -> ${lat}`);
+      }
+    }
+    if (res.apm.length > 0) {
+      console.log("\nOutdated APM Dependencies:");
+      for (const d of res.apm) {
+        const cur = d.currentVersion ?? d.currentCommit ?? "-";
+        const lat = d.latestVersion ?? d.latestCommit ?? "latest";
+        console.log(`  - ${d.name.padEnd(28)} [${d.scope}] ${cur} -> ${lat} (${d.manifestPath})`);
+      }
+    }
+    if (res.brokenHooks.length > 0) {
+      console.log("\nBroken Hooks:");
+      for (const h of res.brokenHooks) {
+        console.log(
+          `  - ${h.id} [${h.harnessId}:${h.profile ?? h.hook?.profile ?? "default"}] missing ${h.hook?.targetPath ?? h.path}`,
+        );
+      }
+    }
+    if (res.brokenSymlinks.length > 0) {
+      console.log("\nBroken Skill Symlinks:");
+      for (const s of res.brokenSymlinks) {
+        console.log(`  - ${s.name} (${s.id})`);
+      }
+    }
+  });
+
+program
+  .command("notifications")
+  .description("List or acknowledge outdated skill, APM, and broken hook notifications")
+  .option("--refresh", "Force a fresh scan")
+  .option("--ack", "Acknowledge unread notifications")
+  .option("--id <notificationId>", "Acknowledge a single notification ID (with --ack)")
+  .option("--json", "Output JSON")
+  .action(async (opts: { refresh?: boolean; ack?: boolean; id?: string; json?: boolean }) => {
+    const client = await connectOrStartDaemon();
+    const notif = opts.ack
+      ? (await client.ackNotifications(opts.id ? { ids: [opts.id] } : { all: true })).notifications
+      : await client.getNotifications(Boolean(opts.refresh));
+
+    if (opts.json) {
+      console.log(JSON.stringify(notif, null, 2));
+      return;
+    }
+
+    console.log(
+      `Notifications: ${notif.totalCount} total (${notif.unreadCount} unread) | skills=${notif.outdatedSkillsCount} apm=${notif.outdatedApmCount} hooks=${notif.brokenHooksCount} symlinks=${notif.brokenSymlinksCount}`,
+    );
+    if (notif.items.length === 0) {
+      console.log("No active notifications.");
+      return;
+    }
+    for (const item of notif.items) {
+      const flag = item.acknowledged ? "ACK" : "NEW";
+      console.log(
+        `  [${flag}] [${item.severity.toUpperCase()}] (${item.kind}) ${item.title} — ${item.message} (${item.id})`,
+      );
+    }
   });
 
 await program.parseAsync(process.argv);
