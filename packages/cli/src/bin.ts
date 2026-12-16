@@ -913,8 +913,14 @@ program
     if (res.skills.length > 0) {
       console.log("\nOutdated Skills:");
       for (const s of res.skills) {
-        const cur = s.provenance.updateStatus.localVersion ?? "-";
-        const lat = s.provenance.updateStatus.remoteVersion ?? "latest";
+        const cur =
+          s.provenance.updateStatus.currentVersion ??
+          s.provenance.updateStatus.currentCommit ??
+          "-";
+        const lat =
+          s.provenance.updateStatus.latestVersion ??
+          s.provenance.updateStatus.latestCommit ??
+          "latest";
         console.log(`  - ${s.name.padEnd(28)} [${s.provenance.owningManager}] ${cur} -> ${lat}`);
       }
     }
