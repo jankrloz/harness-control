@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { ActionService } from "../../src/application/action-service.js";
-import {
-  buildCleanupCandidates,
-  previewCleanupQueue,
-} from "../../src/application/cleanup-service.js";
-import { buildNotificationsSnapshot } from "../../src/application/notifications.js";
-import type { CommandExecutorPort } from "../../src/application/ports.js";
-import type { ApmSnapshot, PrimitivesSnapshot, SkillRecord } from "../../src/domain/index.js";
+import { ActionService } from "../../src/modules/actions/application/services/action.service.js";
+import { previewCleanupQueue } from "../../src/modules/actions/application/services/cleanup.service.js";
+import { buildCleanupCandidates } from "../../src/modules/actions/domain/services/cleanup-planner.service.js";
+import { buildNotificationsSnapshot } from "../../src/modules/notifications/domain/services/notification-builder.service.js";
+import type {
+  ApmSnapshot,
+  CommandExecutorPort,
+  PrimitivesSnapshot,
+  SkillRecord,
+} from "../../src/shared/domain/index.js";
 
 function makeExecutor(): CommandExecutorPort {
   return {

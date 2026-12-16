@@ -2,15 +2,15 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { InventoryService } from "../../src/application/inventory-service.js";
-import type { GitInspectorPort, NativeCliPort } from "../../src/application/ports.js";
-import type { HarnessDefinition } from "../../src/domain/index.js";
-import { FsSkillScanner } from "../../src/infrastructure/fs-scanner.js";
+import { InventoryService } from "../../src/modules/inventory/application/services/inventory.service.js";
+import type { GitInspectorPort, NativeCliPort } from "../../src/modules/inventory/domain/index.js";
+import { FsSkillScanner } from "../../src/modules/inventory/infrastructure/adapters/fs-skill-scanner.adapter.js";
+import type { HarnessDefinition } from "../../src/shared/domain/index.js";
+import { TiktokenCounter } from "../../src/shared/infrastructure/adapters/tiktoken-counter.adapter.js";
 import {
   discoverHarnessProfiles,
   resolveHarnesses,
-} from "../../src/infrastructure/harness-registry.js";
-import { TiktokenCounter } from "../../src/infrastructure/tiktoken-counter.js";
+} from "../../src/shared/infrastructure/helpers/harness-registry.helper.js";
 
 const tempDirs: string[] = [];
 
