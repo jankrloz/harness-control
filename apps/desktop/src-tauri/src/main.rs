@@ -70,37 +70,98 @@ fn is_daemon_running() -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok()
 }
 
+fn build_daemon_path() -> String {
+    let mut entries: Vec<String> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        entries.push(format!("{home}/Library/pnpm/bin"));
+        entries.push(format!("{home}/.local/share/mise/shims"));
+        entries.push(format!("{home}/.vite-plus/bin"));
+        entries.push(format!("{home}/.local/bin"));
+    }
+    for extra in [
+        "/Users/jc/.vite-plus/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ] {
+        if !entries.iter().any(|e| e == extra) {
+            entries.push(extra.to_string());
+        }
+    }
+    if let Ok(existing) = std::env::var("PATH") {
+        for part in existing.split(':').filter(|s| !s.is_empty()) {
+            if !entries.iter().any(|e| e == part) {
+                entries.push(part.to_string());
+            }
+        }
+    } else {
+        for sys in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            entries.push(sys.to_string());
+        }
+    }
+    entries.join(":")
+}
+
+fn resolve_node_bin() -> String {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(&home).join(".local/share/mise/shims/node"));
+        candidates.push(PathBuf::from(&home).join(".vite-plus/bin/node"));
+    }
+    candidates.push(PathBuf::from("/Users/jc/.vite-plus/bin/node"));
+    candidates.push(PathBuf::from("/opt/homebrew/bin/node"));
+    candidates.push(PathBuf::from("/usr/local/bin/node"));
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    "node".to_string()
+}
+
+fn spawn_with_env(cmd: &mut Command, child_path: &str) -> Option<Child> {
+    cmd.env("PATH", child_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
 fn spawn_daemon() -> Option<Child> {
     if is_daemon_running() {
         return None;
     }
 
-    let candidates = [
-        "harness-controld",
-        "/opt/homebrew/bin/harness-controld",
-        "/usr/local/bin/harness-controld",
-    ];
-    for bin in candidates {
-        if let Ok(child) = Command::new(bin)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            return Some(child);
+    let child_path = build_daemon_path();
+
+    if let Ok(home) = std::env::var("HOME") {
+        let pnpm_daemon = PathBuf::from(home).join("Library/pnpm/bin/harness-controld");
+        if pnpm_daemon.is_file() {
+            if let Some(child) = spawn_with_env(&mut Command::new(&pnpm_daemon), &child_path) {
+                return Some(child);
+            }
         }
     }
 
     let dev_daemon = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../packages/server/dist/daemon.js");
     if dev_daemon.exists() {
-        if let Ok(child) = Command::new("node")
-            .arg(dev_daemon)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+        let node_bin = resolve_node_bin();
+        let mut cmd = Command::new(node_bin);
+        cmd.arg(&dev_daemon);
+        if let Some(child) = spawn_with_env(&mut cmd, &child_path) {
+            return Some(child);
+        }
+    }
+
+    let fallback_candidates = [
+        "harness-controld",
+        "/opt/homebrew/bin/harness-controld",
+        "/usr/local/bin/harness-controld",
+    ];
+    for bin in fallback_candidates {
+        if let Some(child) = spawn_with_env(&mut Command::new(bin), &child_path) {
             return Some(child);
         }
     }
@@ -237,6 +298,10 @@ fn trigger_rescan() -> bool {
     http_request("POST", "/api/daemon/rescan", Some("{}"), 15_000).is_some()
 }
 
+fn acknowledge_all_notifications() -> bool {
+    http_request("POST", "/api/notifications/ack", Some(r#"{"all":true}"#), 5_000).is_some()
+}
+
 fn escape_applescript(input: &str) -> String {
     input.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -351,6 +416,8 @@ fn refresh_tray_status(app: &AppHandle, notify_on_new: bool, notify_if_manual_em
         let _ = handles.broken_hooks_item.set_text("Broken hooks: —");
         if let Some(tray) = app.tray_by_id("main-tray") {
             let _ = tray.set_tooltip(Some("harness-control · Daemon Offline"));
+            #[cfg(target_os = "macos")]
+            let _ = tray.set_title(None::<&str>);
         }
         return;
     };
@@ -386,6 +453,16 @@ fn refresh_tray_status(app: &AppHandle, notify_on_new: bool, notify_if_manual_em
             "harness-control ({version_tag}) · Outdated: {outdated_total} · Broken hooks: {broken_hooks}"
         );
         let _ = tray.set_tooltip(Some(&tooltip));
+        #[cfg(target_os = "macos")]
+        {
+            let title = match (outdated_total > 0, broken_hooks > 0) {
+                (true, true) => Some(format!(" {outdated_total} !{broken_hooks}")),
+                (true, false) => Some(format!(" {outdated_total}")),
+                (false, true) => Some(format!(" !{broken_hooks}")),
+                (false, false) => None,
+            };
+            let _ = tray.set_title(title.as_deref());
+        }
     }
 
     if notify_on_new {
@@ -457,9 +534,9 @@ fn main() {
             let daemon_item =
                 MenuItem::with_id(app, "status-daemon", "Daemon: Checking...", false, None::<&str>)?;
             let outdated_item =
-                MenuItem::with_id(app, "status-outdated", "Outdated: —", false, None::<&str>)?;
+                MenuItem::with_id(app, "status-outdated", "Outdated: —", true, None::<&str>)?;
             let broken_hooks_item =
-                MenuItem::with_id(app, "status-hooks", "Broken hooks: —", false, None::<&str>)?;
+                MenuItem::with_id(app, "status-hooks", "Broken hooks: —", true, None::<&str>)?;
             let sep_status = PredefinedMenuItem::separator(app)?;
 
             let open_item =
@@ -472,6 +549,13 @@ fn main() {
                 app,
                 "check-now",
                 "Check for Outdated Now",
+                true,
+                None::<&str>,
+            )?;
+            let ack_all_item = MenuItem::with_id(
+                app,
+                "ack-all",
+                "Acknowledge All Alerts",
                 true,
                 None::<&str>,
             )?;
@@ -502,6 +586,7 @@ fn main() {
                     &open_hooks_item,
                     &open_outdated_item,
                     &check_now_item,
+                    &ack_all_item,
                     &sep_actions,
                     &launch_at_login_item,
                     &restart_item,
@@ -524,14 +609,22 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main_window(app, None),
-                    "open-hooks" => show_main_window(app, Some("#/primitives/hook")),
-                    "open-outdated" => show_main_window(app, Some("#/outdated")),
+                    "open-hooks" | "status-hooks" => show_main_window(app, Some("#/primitives/hook")),
+                    "open-outdated" | "status-outdated" => show_main_window(app, Some("#/outdated")),
                     "check-now" => {
                         let app_handle = app.clone();
                         std::thread::spawn(move || {
                             ensure_daemon_running(&app_handle);
                             let _ = trigger_rescan();
                             refresh_tray_status(&app_handle, true, true);
+                        });
+                    }
+                    "ack-all" => {
+                        let app_handle = app.clone();
+                        std::thread::spawn(move || {
+                            ensure_daemon_running(&app_handle);
+                            let _ = acknowledge_all_notifications();
+                            refresh_tray_status(&app_handle, false, false);
                         });
                     }
                     "launch-at-login" => {

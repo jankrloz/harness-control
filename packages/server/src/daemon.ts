@@ -1,7 +1,10 @@
+#!/usr/bin/env node
 import { serve } from "@hono/node-server";
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createServerRuntime, SERVER_VERSION } from "./app.js";
 
 export const DEFAULT_DAEMON_PORT = 4318;
@@ -89,6 +92,16 @@ export async function startDaemon(
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function isMainModule(): boolean {
+  const arg = process.argv[1];
+  if (!arg) return false;
+  try {
+    return fileURLToPath(import.meta.url) === realpathSync(arg);
+  } catch {
+    return import.meta.url === `file://${arg}`;
+  }
+}
+
+if (isMainModule()) {
   void startDaemon();
 }
