@@ -1,34 +1,10 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type { NotificationItem, OutdatedNotification } from "@harness-control/core";
-
-const execFileAsync = promisify(execFile);
-
-export interface DesktopNotificationPayload {
-  readonly title: string;
-  readonly subtitle?: string;
-  readonly message: string;
-}
-
-export type DesktopNotifier = (payload: DesktopNotificationPayload) => Promise<void>;
-
-function escapeAppleScriptString(value: string): string {
-  return value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/[\r\n]+/g, " ");
-}
-
-export async function sendMacOsNotification(payload: DesktopNotificationPayload): Promise<void> {
-  if (process.platform !== "darwin") return;
-  const title = escapeAppleScriptString(payload.title);
-  const message = escapeAppleScriptString(payload.message);
-  const subtitlePart = payload.subtitle
-    ? ` subtitle "${escapeAppleScriptString(payload.subtitle)}"`
-    : "";
-  const script = `display notification "${message}" with title "${title}"${subtitlePart}`;
-  await execFileAsync("osascript", ["-e", script], { timeout: 5000 });
-}
+import type {
+  DesktopNotificationPayload,
+  DesktopNotifier,
+  NotificationTrackerPort,
+} from "../../../shared/infrastructure/server-runtime.js";
+import { sendMacOsNotification } from "./macos-notifier.adapter.js";
 
 function itemSignature(item: NotificationItem): string {
   return `${item.kind}:${item.latestVersion ?? ""}:${item.message}`;
@@ -72,7 +48,7 @@ export function formatSummaryNotification(
   };
 }
 
-export class NotificationEngine {
+export class NotificationEngine implements NotificationTrackerPort {
   private readonly acknowledgedMap = new Map<string, string>();
   private readonly notifiedSignatures = new Map<string, string>();
 
