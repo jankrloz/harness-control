@@ -1,5 +1,8 @@
 import type {
   ActionResult,
+  ApmDependency,
+  ApmScope,
+  ApmSnapshot,
   CleanupCandidate,
   CleanupExecuteResponse,
   CleanupPreviewResponse,
@@ -7,18 +10,25 @@ import type {
   DryRunPreview,
   GlobalTokenTelemetry,
   HarnessDefinition,
+  HarnessManagerConfig,
+  HarnessProfile,
+  HarnessProfileConfig,
+  HookCleanupPreview,
+  HookCleanupRequest,
   InventorySnapshot,
   MigrateToApmRequest,
+  OutdatedNotification,
+  PrimitiveEntry,
   PrimitivesSnapshot,
   RemoveSkillRequest,
   RepairLinkRequest,
   SessionDetail,
   SessionSummary,
+  SkillRecord,
   SourceCatalogGroup,
   UpgradeRequest,
   UsageDashboardSnapshot,
 } from "@harness-control/core";
-import type { HarnessManagerConfig } from "@harness-control/core";
 
 export interface DaemonStatus {
   readonly status: "ok";
@@ -31,6 +41,16 @@ export interface DaemonStatus {
   readonly lastScanAt: string | null;
   readonly cachedSkillsCount: number;
   readonly harnessesCount: number;
+  readonly lastPrimitivesScanAt: string | null;
+  readonly lastApmScanAt: string | null;
+  readonly lastUsageScanAt: string | null;
+  readonly outdatedCount: number;
+  readonly brokenHooksCount: number;
+  readonly notificationsCount: number;
+  readonly unreadNotificationsCount: number;
+  readonly schedulerRunning: boolean;
+  readonly scanIntervalMs: number;
+  readonly rescanInProgress: boolean;
 }
 
 export interface DiscoverSkillEntry {
@@ -66,6 +86,52 @@ export interface InventoryResponse {
   readonly sources: readonly SourceCatalogGroup[];
 }
 
+export interface ProfilesResponse {
+  readonly saved?: boolean;
+  readonly profiles: readonly HarnessProfile[];
+  readonly configured: readonly HarnessProfileConfig[];
+}
+
+export interface HooksResponse {
+  readonly scannedAt: string;
+  readonly total: number;
+  readonly brokenCount: number;
+  readonly hooks: readonly PrimitiveEntry[];
+  readonly byToolGroup: Readonly<Record<string, number>>;
+  readonly byHarness: Readonly<Record<string, number>>;
+  readonly byProfile: Readonly<Record<string, number>>;
+}
+
+export interface OutdatedResponse {
+  readonly scannedAt: string;
+  readonly totalOutdated: number;
+  readonly skills: readonly SkillRecord[];
+  readonly apm: readonly ApmDependency[];
+  readonly brokenHooks: readonly PrimitiveEntry[];
+  readonly brokenSymlinks: readonly SkillRecord[];
+  readonly notifications: OutdatedNotification;
+}
+
+export interface DaemonRescanResponse {
+  readonly rescannedAt: string;
+  readonly skillsCount: number;
+  readonly harnessesCount: number;
+  readonly apmOutdatedCount: number;
+  readonly brokenHooksCount: number;
+  readonly notifications: OutdatedNotification;
+  readonly newNotificationsCount: number;
+}
+
+export interface AckNotificationsRequest {
+  readonly ids?: readonly string[];
+  readonly all?: boolean;
+}
+
+export interface AckNotificationsResponse {
+  readonly acknowledgedIds: readonly string[];
+  readonly notifications: OutdatedNotification;
+}
+
 export class DaemonClient {
   constructor(private readonly baseUrl = "http://127.0.0.1:4318") {}
 
@@ -94,6 +160,76 @@ export class DaemonClient {
 
   async getConfig(): Promise<HarnessManagerConfig> {
     return this.request<HarnessManagerConfig>("/api/config");
+  }
+
+  async saveConfig(config: HarnessManagerConfig): Promise<{ saved: boolean }> {
+    return this.put<{ saved: boolean }>("/api/config", config);
+  }
+
+  async getProfiles(): Promise<ProfilesResponse> {
+    return this.request<ProfilesResponse>("/api/profiles");
+  }
+
+  async saveProfiles(profiles: readonly HarnessProfileConfig[]): Promise<ProfilesResponse> {
+    return this.put<ProfilesResponse>("/api/profiles", { profiles });
+  }
+
+  async getApm(opts?: {
+    refresh?: boolean;
+    scope?: ApmScope;
+    outdated?: boolean;
+  }): Promise<ApmSnapshot> {
+    const params = new URLSearchParams();
+    if (opts?.refresh) params.set("refresh", "true");
+    if (opts?.scope) params.set("scope", opts.scope);
+    if (opts?.outdated) params.set("outdated", "true");
+    const qs = params.toString();
+    return this.request<ApmSnapshot>(`/api/apm${qs ? `?${qs}` : ""}`);
+  }
+
+  async getHooks(opts?: {
+    refresh?: boolean;
+    harness?: string;
+    profile?: string;
+    tool?: string;
+    broken?: boolean;
+    unused?: boolean;
+  }): Promise<HooksResponse> {
+    const params = new URLSearchParams();
+    if (opts?.refresh) params.set("refresh", "true");
+    if (opts?.harness) params.set("harness", opts.harness);
+    if (opts?.profile) params.set("profile", opts.profile);
+    if (opts?.tool) params.set("tool", opts.tool);
+    if (opts?.broken) params.set("broken", "true");
+    if (opts?.unused) params.set("unused", "true");
+    const qs = params.toString();
+    return this.request<HooksResponse>(`/api/hooks${qs ? `?${qs}` : ""}`);
+  }
+
+  async previewHookCleanup(req: HookCleanupRequest): Promise<HookCleanupPreview> {
+    return this.post("/api/hooks/cleanup/preview", req);
+  }
+
+  async executeHookCleanup(req: HookCleanupRequest): Promise<ActionResult> {
+    return this.post("/api/hooks/cleanup/execute", req);
+  }
+
+  async getNotifications(refresh = false): Promise<OutdatedNotification> {
+    return this.request<OutdatedNotification>(
+      `/api/notifications${refresh ? "?refresh=true" : ""}`,
+    );
+  }
+
+  async ackNotifications(req: AckNotificationsRequest): Promise<AckNotificationsResponse> {
+    return this.post("/api/notifications/ack", req);
+  }
+
+  async rescanDaemon(): Promise<DaemonRescanResponse> {
+    return this.post("/api/daemon/rescan", {});
+  }
+
+  async getOutdated(refresh = false): Promise<OutdatedResponse> {
+    return this.request<OutdatedResponse>(`/api/outdated${refresh ? "?refresh=true" : ""}`);
   }
 
   async previewRemove(req: RemoveSkillRequest): Promise<DryRunPreview> {
@@ -143,8 +279,8 @@ export class DaemonClient {
     return this.post("/api/cleanup/execute", { items });
   }
 
-  async getPrimitives(): Promise<PrimitivesSnapshot> {
-    return this.request("/api/primitives");
+  async getPrimitives(refresh = false): Promise<PrimitivesSnapshot> {
+    return this.request(`/api/primitives${refresh ? "?refresh=true" : ""}`);
   }
 
   async previewPrimitiveAction(req: {
@@ -156,6 +292,8 @@ export class DaemonClient {
     scope?: "global" | "project" | "mixed";
     path?: string;
     source?: string;
+    profile?: string;
+    profilePath?: string;
   }): Promise<DryRunPreview> {
     return this.post("/api/primitives/action/preview", req);
   }
@@ -169,6 +307,8 @@ export class DaemonClient {
     scope?: "global" | "project" | "mixed";
     path?: string;
     source?: string;
+    profile?: string;
+    profilePath?: string;
   }): Promise<ActionResult> {
     return this.post("/api/primitives/action/execute", req);
   }
@@ -187,8 +327,8 @@ export class DaemonClient {
     return this.post("/api/system/reveal", { path: targetPath });
   }
 
-  async getUsageMetrics(): Promise<UsageDashboardSnapshot> {
-    return this.request("/api/usage-metrics");
+  async getUsageMetrics(refresh = false): Promise<UsageDashboardSnapshot> {
+    return this.request(`/api/usage-metrics${refresh ? "?refresh=true" : ""}`);
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -202,6 +342,14 @@ export class DaemonClient {
   private async post<T>(path: string, body: unknown): Promise<T> {
     return this.request<T>(path, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  private async put<T>(path: string, body: unknown): Promise<T> {
+    return this.request<T>(path, {
+      method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
