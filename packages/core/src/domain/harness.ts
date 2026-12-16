@@ -34,3 +34,19 @@ export interface HarnessDefinition {
   readonly listCommand?: readonly string[];
   readonly supportedPrimitives: readonly PrimitiveKind[];
 }
+
+export interface HarnessProfileConfig {
+  readonly harnessId: HarnessId;
+  readonly name: string;
+  readonly path: string;
+}
+
+export interface HarnessProfile {
+  readonly id: string;
+  readonly harnessId: HarnessId;
+  readonly name: string;
+  readonly path: string;
+  readonly source: "auto" | "custom" | "env" | "default";
+  readonly envVar?: string;
+  readonly exists: boolean;
+}

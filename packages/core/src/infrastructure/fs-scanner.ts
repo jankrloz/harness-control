@@ -2,7 +2,14 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DiscoveredSkillExposure, SkillScannerPort } from "../application/index.js";
-import type { HarnessDefinition, LinkType, PackageManager, Scope } from "../domain/index.js";
+import type {
+  HarnessDefinition,
+  HarnessProfile,
+  LinkType,
+  PackageManager,
+  Scope,
+} from "../domain/index.js";
+import { resolveProfileForPath } from "./harness-registry.js";
 import { parseSkillMd } from "./skill-md-parser.js";
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", "target", ".venv", "venv"]);
@@ -24,6 +31,7 @@ async function inspectSkillEntry(
   projectRoot?: string,
   hintedManager?: PackageManager,
   profile?: string,
+  profilePath?: string,
 ): Promise<DiscoveredSkillExposure | null> {
   let lstat;
   try {
@@ -52,6 +60,7 @@ async function inspectSkillEntry(
         harnessId,
         scope,
         ...(profile ? { profile } : {}),
+        ...(profilePath ? { profilePath } : {}),
         path: entryPath,
         skillFilePath: path.join(entryPath, "SKILL.md"),
         linkType,
@@ -83,6 +92,7 @@ async function inspectSkillEntry(
     harnessId,
     scope,
     ...(profile ? { profile } : {}),
+    ...(profilePath ? { profilePath } : {}),
     path: entryPath,
     skillFilePath,
     linkType,
@@ -99,10 +109,28 @@ async function inspectSkillEntry(
   };
 }
 
-function inferProfileFromGlobalDir(dir: string): string | undefined {
+function inferProfileFromGlobalDir(
+  dir: string,
+  harnessId: string,
+  profiles?: readonly HarnessProfile[],
+): { profile?: string; profilePath?: string } {
+  if (profiles && profiles.length > 0) {
+    const matchingProfiles = profiles.filter((p) => p.harnessId === harnessId);
+    const matched = resolveProfileForPath(dir, matchingProfiles);
+    if (matched) {
+      return { profile: matched.name, profilePath: matched.path };
+    }
+  }
   const normalized = dir.replace(/\\/g, "/");
-  const match = normalized.match(/(?:^|\/)\.claude-([^/]+)\/skills\/?$/);
-  return match?.[1];
+  const prefixed = normalized.match(/(?:^|\/)\.(claude|codex|gemini)-([^/]+)\/skills\/?$/);
+  if (prefixed?.[2]) {
+    return { profile: prefixed[2], profilePath: path.dirname(dir) };
+  }
+  const standard = normalized.match(/(?:^|\/)\.(claude|codex|gemini)\/skills\/?$/);
+  if (standard) {
+    return { profile: "default", profilePath: path.dirname(dir) };
+  }
+  return {};
 }
 
 async function scanSkillDirectory(
@@ -112,6 +140,7 @@ async function scanSkillDirectory(
   projectRoot?: string,
   hintedManager?: PackageManager,
   profile?: string,
+  profilePath?: string,
 ): Promise<DiscoveredSkillExposure[]> {
   if (!(await pathExists(dir))) {
     return [];
@@ -136,6 +165,7 @@ async function scanSkillDirectory(
       projectRoot,
       hintedManager,
       profile,
+      profilePath,
     );
     if (exposure) {
       results.push(exposure);
@@ -146,7 +176,12 @@ async function scanSkillDirectory(
 }
 
 async function detectProjectManagerHint(projectRoot: string): Promise<PackageManager | undefined> {
-  if (await pathExists(path.join(projectRoot, "apm.yml"))) return "apm";
+  if (
+    (await pathExists(path.join(projectRoot, "apm.yml"))) ||
+    (await pathExists(path.join(projectRoot, "apm.yaml")))
+  ) {
+    return "apm";
+  }
   if (await pathExists(path.join(projectRoot, "skills-lock.json"))) return "npx-skills";
   return undefined;
 }
@@ -154,11 +189,12 @@ async function detectProjectManagerHint(projectRoot: string): Promise<PackageMan
 export class FsSkillScanner implements SkillScannerPort {
   async scanGlobalHarnesses(
     harnesses: readonly HarnessDefinition[],
+    profiles?: readonly HarnessProfile[],
   ): Promise<readonly DiscoveredSkillExposure[]> {
     const all: DiscoveredSkillExposure[] = [];
     for (const harness of harnesses) {
       for (const dir of harness.globalSkillDirs) {
-        const profile = inferProfileFromGlobalDir(dir);
+        const { profile, profilePath } = inferProfileFromGlobalDir(dir, harness.id, profiles);
         const found = await scanSkillDirectory(
           dir,
           harness.id,
@@ -166,6 +202,7 @@ export class FsSkillScanner implements SkillScannerPort {
           undefined,
           undefined,
           profile,
+          profilePath,
         );
         all.push(...found);
       }

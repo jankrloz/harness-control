@@ -1,3 +1,4 @@
+export * from "./apm-scanner.js";
 export * from "./config-store.js";
 export * from "./extensions-scanner.js";
 export * from "./fs-scanner.js";

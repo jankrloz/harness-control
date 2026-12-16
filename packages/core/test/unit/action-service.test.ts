@@ -1,7 +1,23 @@
-import { describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActionService } from "../../src/application/action-service.js";
 import type { CommandExecutorPort } from "../../src/application/ports.js";
 import type { SkillRecord } from "../../src/domain/index.js";
+import { ShellExecutor } from "../../src/infrastructure/shell-executor.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hc-action-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
+});
 
 function makeExecutor(): CommandExecutorPort {
   return {
@@ -246,5 +262,198 @@ describe("ActionService", () => {
       targetScope: "all",
     });
     expect(both.commands).toHaveLength(3);
+  });
+
+  it("propagates CLAUDE_CONFIG_DIR and CODEX_HOME profile env vars on remove and upgrade", () => {
+    const executor = makeExecutor();
+    const service = new ActionService(executor);
+
+    const multiProfilePlugin: SkillRecord = {
+      ...apmSkill,
+      id: "acme/plugin-skill",
+      name: "plugin-skill",
+      provenance: {
+        author: "acme",
+        owningManager: "claude-plugin",
+        managedId: "plugin-skill@mkt",
+        updateStatus: { updateAvailable: true },
+      },
+      exposures: [
+        {
+          harnessId: "claude",
+          scope: "global",
+          profile: "default",
+          profilePath: "/home/user/.claude",
+          path: "/home/user/.claude/skills/plugin-skill",
+          skillFilePath: "/home/user/.claude/skills/plugin-skill/SKILL.md",
+          linkType: "physical-copy",
+        },
+        {
+          harnessId: "claude",
+          scope: "global",
+          profile: "konfio",
+          profilePath: "/home/user/.claude-konfio",
+          path: "/home/user/.claude-konfio/skills/plugin-skill",
+          skillFilePath: "/home/user/.claude-konfio/skills/plugin-skill/SKILL.md",
+          linkType: "physical-copy",
+        },
+      ],
+    };
+
+    const removeKonfio = service.previewRemove([multiProfilePlugin], {
+      skillId: "acme/plugin-skill",
+      exposurePath: "/home/user/.claude-konfio/skills/plugin-skill",
+    });
+    expect(removeKonfio.commands).toHaveLength(1);
+    expect(removeKonfio.commands[0]?.env).toEqual({
+      CLAUDE_CONFIG_DIR: "/home/user/.claude-konfio",
+    });
+
+    const codexSkill: SkillRecord = {
+      ...apmSkill,
+      id: "acme/codex-skill",
+      name: "codex-skill",
+      exposures: [
+        {
+          harnessId: "codex",
+          scope: "global",
+          profile: "work",
+          profilePath: "/home/user/.codex-work",
+          path: "/home/user/.codex-work/skills/codex-skill",
+          skillFilePath: "/home/user/.codex-work/skills/codex-skill/SKILL.md",
+          linkType: "physical-copy",
+        },
+      ],
+    };
+    const upgradeCodex = service.previewUpgrade([codexSkill], {
+      scope: "skill",
+      skillId: "acme/codex-skill",
+      profile: "work",
+    });
+    expect(upgradeCodex.commands[0]?.env).toEqual({
+      CODEX_HOME: "/home/user/.codex-work",
+    });
+  });
+
+  it("previews and executes hook cleanup via manager CLI or backup-first JSON edit", async () => {
+    const executor = makeExecutor();
+    const service = new ActionService(executor);
+
+    const mgrPreview = service.previewHookCleanup({
+      targets: [
+        {
+          hookId: "hook:claude:konfio:PreToolUse",
+          name: "kanon-guard",
+          harnessId: "claude",
+          profile: "konfio",
+          profilePath: "/Users/jc/.claude-konfio",
+          path: "/Users/jc/.claude-konfio/plugins/kanon/hooks.json",
+          owningManager: "claude-plugin",
+          managedId: "kanon@konfio",
+          scope: "global",
+        },
+        {
+          hookId: "hook:claude:default:Stop",
+          name: "dead-manual",
+          harnessId: "claude",
+          profile: "default",
+          path: "/Users/jc/.claude/settings.json",
+          owningManager: "manual",
+          event: "Stop",
+          matcher: "*",
+          command: "/missing/bin/dead-hook",
+          scope: "global",
+        },
+      ],
+      mode: "remove",
+    });
+
+    expect(mgrPreview.requiresConfirmation).toBe(true);
+    expect(mgrPreview.commands).toHaveLength(1);
+    expect(mgrPreview.commands[0]).toMatchObject({
+      command: "claude",
+      args: ["plugin", "uninstall", "kanon@konfio"],
+      env: { CLAUDE_CONFIG_DIR: "/Users/jc/.claude-konfio" },
+    });
+    expect(mgrPreview.pathChanges.map((c) => c.operation)).toEqual([
+      "backup-file",
+      "edit-json-hook",
+    ]);
+
+    const blocked = await service.executeHookCleanup({
+      targets: [
+        {
+          hookId: "hook:claude:default:Stop",
+          name: "dead-manual",
+          harnessId: "claude",
+          path: "/Users/jc/.claude/settings.json",
+          owningManager: "manual",
+          event: "Stop",
+          command: "/missing/bin/dead-hook",
+        },
+      ],
+    });
+    expect(blocked.success).toBe(false);
+    expect(blocked.errors[0]).toContain("confirmManual: true");
+    expect(executor.applyPathChange).not.toHaveBeenCalled();
+
+    // Real filesystem backup-first JSON edit verification with ShellExecutor
+    const dir = await makeTempDir();
+    const settingsPath = path.join(dir, "settings.json");
+    await fs.writeFile(
+      settingsPath,
+      JSON.stringify(
+        {
+          env: { KEEP_ME: "1" },
+          hooks: {
+            PreToolUse: [
+              {
+                matcher: "Bash",
+                hooks: [
+                  { type: "command", command: "/usr/local/bin/orca hook" },
+                  { type: "command", command: "/missing/bin/dead-hook" },
+                ],
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const realService = new ActionService(new ShellExecutor());
+    const disableRes = await realService.executeHookCleanup({
+      targets: [
+        {
+          hookId: "hook:claude:default:PreToolUse:dead",
+          name: "dead-hook",
+          harnessId: "claude",
+          path: settingsPath,
+          owningManager: "manual",
+          event: "PreToolUse",
+          matcher: "Bash",
+          command: "/missing/bin/dead-hook",
+        },
+      ],
+      mode: "disable",
+      confirmManual: true,
+    });
+
+    expect(disableRes.success).toBe(true);
+    const backupContent = await fs.readFile(`${settingsPath}.bak`, "utf8");
+    expect(backupContent).toContain("/missing/bin/dead-hook");
+
+    const updatedJson = JSON.parse(await fs.readFile(settingsPath, "utf8")) as {
+      env: Record<string, string>;
+      hooks: { PreToolUse: Array<{ hooks: Array<{ command: string }> }> };
+      _disabledHooks: { PreToolUse: Array<{ command: string }> };
+    };
+    expect(updatedJson.env).toEqual({ KEEP_ME: "1" });
+    expect(updatedJson.hooks.PreToolUse[0]?.hooks).toEqual([
+      { type: "command", command: "/usr/local/bin/orca hook" },
+    ]);
+    expect(updatedJson._disabledHooks.PreToolUse[0]?.command).toBe("/missing/bin/dead-hook");
   });
 });

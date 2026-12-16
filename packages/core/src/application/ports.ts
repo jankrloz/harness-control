@@ -1,7 +1,10 @@
 import type {
+  ApmSnapshot,
   CommandExecutionRecord,
   HarnessDefinition,
   HarnessId,
+  HarnessProfile,
+  HarnessProfileConfig,
   PackageManager,
   PlannedCommand,
   PlannedPathChange,
@@ -18,6 +21,7 @@ export interface DiscoveredSkillExposure {
   readonly harnessId: HarnessId;
   readonly scope: Scope;
   readonly profile?: string;
+  readonly profilePath?: string;
   readonly path: string;
   readonly skillFilePath: string;
   readonly linkType: LinkType;
@@ -41,6 +45,8 @@ export interface NativeCliSkillEntry {
   readonly owningManager: PackageManager;
   readonly managedId?: string;
   readonly harnessId?: HarnessId;
+  readonly profile?: string;
+  readonly profilePath?: string;
   readonly scope?: Scope;
   readonly installPath?: string;
   readonly author?: string;
@@ -66,13 +72,16 @@ export interface GitRepoInfo {
 export interface HarnessManagerConfig {
   readonly workspaceRoots: readonly string[];
   readonly customHarnesses: readonly HarnessDefinition[];
+  readonly profiles?: readonly HarnessProfileConfig[];
   readonly maxScanDepth: number;
   readonly checkRemoteUpdates: boolean;
+  readonly daemonScanIntervalMinutes?: number;
 }
 
 export interface SkillScannerPort {
   scanGlobalHarnesses(
     harnesses: readonly HarnessDefinition[],
+    profiles?: readonly HarnessProfile[],
   ): Promise<readonly DiscoveredSkillExposure[]>;
   scanWorkspaces(
     workspaceRoots: readonly string[],
@@ -81,8 +90,27 @@ export interface SkillScannerPort {
   ): Promise<readonly DiscoveredSkillExposure[]>;
 }
 
+export interface NativeCliDiscoverOptions {
+  readonly workspaceRoots?: readonly string[];
+  readonly profiles?: readonly HarnessProfile[];
+}
+
 export interface NativeCliPort {
-  discoverAll(harnesses: readonly HarnessDefinition[]): Promise<NativeCliScanResult>;
+  discoverAll(
+    harnesses: readonly HarnessDefinition[],
+    options?: NativeCliDiscoverOptions,
+  ): Promise<NativeCliScanResult>;
+}
+
+export interface ApmScanOptions {
+  readonly workspaceRoots?: readonly string[];
+  readonly maxDepth?: number;
+  readonly checkOutdated?: boolean;
+  readonly homeOverride?: string;
+}
+
+export interface ApmScannerPort {
+  scan(options?: ApmScanOptions): Promise<ApmSnapshot>;
 }
 
 export interface TokenCounterPort {

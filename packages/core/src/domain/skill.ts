@@ -35,6 +35,7 @@ export interface DriftCopyInfo {
   readonly path: string;
   readonly scope: "global" | "project";
   readonly harnessId: string;
+  readonly profile?: string;
   readonly linkType: SkillExposure["linkType"];
   readonly contentHash?: string;
   readonly manager?: PackageManager;

@@ -4,9 +4,24 @@ import type { PackageManager } from "./provenance.js";
 export interface PrimitiveExposure {
   readonly harnessId: HarnessId;
   readonly scope: "global" | "project";
+  readonly profile?: string;
+  readonly profilePath?: string;
   readonly path: string;
   readonly detail?: string;
   readonly linkType?: "symlink" | "copy" | "config";
+}
+
+export interface HookEntryDetails {
+  readonly event: string;
+  readonly matcher?: string;
+  readonly command: string;
+  readonly targetPath?: string;
+  readonly targetExists?: boolean;
+  readonly toolGroup?: string;
+  readonly profile?: string;
+  readonly profilePath?: string;
+  readonly configPath?: string;
+  readonly broken?: boolean;
 }
 
 export interface McpServerEntry {
@@ -29,6 +44,7 @@ export interface PrimitiveEntry {
   readonly kind: "command" | "prompt" | "hook" | "lsp";
   readonly name: string;
   readonly harnessId: HarnessId;
+  readonly profile?: string;
   readonly path: string;
   readonly detail?: string;
   readonly scope: "global" | "project";
@@ -37,7 +53,13 @@ export interface PrimitiveEntry {
   readonly hasDrift: boolean;
   readonly driftSummary?: string;
   readonly estimatedTokens: number;
+  readonly hook?: HookEntryDetails;
 }
+
+export type HookEntry = PrimitiveEntry & {
+  readonly kind: "hook";
+  readonly hook: HookEntryDetails;
+};
 
 export interface PrimitivesSummary {
   readonly totalPrimitives: number;

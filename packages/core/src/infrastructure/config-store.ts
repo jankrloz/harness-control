@@ -2,6 +2,22 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ConfigPort, HarnessManagerConfig } from "../application/index.js";
+import type { HarnessProfileConfig } from "../domain/index.js";
+
+function sanitizeProfiles(raw: unknown): readonly HarnessProfileConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HarnessProfileConfig[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const harnessId = typeof obj["harnessId"] === "string" ? obj["harnessId"].trim() : "";
+    const name = typeof obj["name"] === "string" ? obj["name"].trim() : "";
+    const profilePath = typeof obj["path"] === "string" ? obj["path"].trim() : "";
+    if (!harnessId || !name || !profilePath) continue;
+    out.push({ harnessId, name, path: profilePath });
+  }
+  return out;
+}
 
 export class ConfigStore implements ConfigPort {
   private readonly configPath: string;
@@ -17,18 +33,26 @@ export class ConfigStore implements ConfigPort {
       const parsed = JSON.parse(raw) as Partial<HarnessManagerConfig>;
       return {
         workspaceRoots: Array.isArray(parsed.workspaceRoots)
-          ? parsed.workspaceRoots
+          ? parsed.workspaceRoots.filter((r): r is string => typeof r === "string")
           : [path.join(os.homedir(), "dev")],
         customHarnesses: Array.isArray(parsed.customHarnesses) ? parsed.customHarnesses : [],
+        profiles: sanitizeProfiles(parsed.profiles),
         maxScanDepth: typeof parsed.maxScanDepth === "number" ? parsed.maxScanDepth : 4,
         checkRemoteUpdates: Boolean(parsed.checkRemoteUpdates),
+        daemonScanIntervalMinutes:
+          typeof parsed.daemonScanIntervalMinutes === "number" &&
+          parsed.daemonScanIntervalMinutes > 0
+            ? parsed.daemonScanIntervalMinutes
+            : 30,
       };
     } catch {
       return {
         workspaceRoots: [path.join(os.homedir(), "dev")],
         customHarnesses: [],
+        profiles: [],
         maxScanDepth: 4,
         checkRemoteUpdates: false,
+        daemonScanIntervalMinutes: 30,
       };
     }
   }

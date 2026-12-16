@@ -6,6 +6,10 @@ import { InventoryService } from "../../src/application/inventory-service.js";
 import type { GitInspectorPort, NativeCliPort } from "../../src/application/ports.js";
 import type { HarnessDefinition } from "../../src/domain/index.js";
 import { FsSkillScanner } from "../../src/infrastructure/fs-scanner.js";
+import {
+  discoverHarnessProfiles,
+  resolveHarnesses,
+} from "../../src/infrastructure/harness-registry.js";
 import { TiktokenCounter } from "../../src/infrastructure/tiktoken-counter.js";
 
 const tempDirs: string[] = [];
@@ -141,5 +145,74 @@ describe("InventoryService integration with FsSkillScanner & TiktokenCounter", (
     expect(alpha?.duplicates?.siblingNames).toHaveLength(1);
     expect(alpha?.hasDrift).toBe(true);
     expect(alpha?.driftDetails?.reasons).toContain("duplicate-source");
+  });
+
+  it("discovers multi-profile harnesses and avoids false drift across identical cross-profile copies", async () => {
+    const root = await makeTempDir();
+    const home = path.join(root, "home");
+    const defaultClaudeSkills = path.join(home, ".claude", "skills", "shared-skill");
+    const konfioClaudeSkills = path.join(home, ".claude-konfio", "skills", "shared-skill");
+    const divergedDefault = path.join(home, ".claude", "skills", "diverged-skill");
+    const divergedKonfio = path.join(home, ".claude-konfio", "skills", "diverged-skill");
+    const customCodexSkills = path.join(root, "custom-codex", "skills", "shared-skill");
+
+    await fs.mkdir(defaultClaudeSkills, { recursive: true });
+    await fs.mkdir(konfioClaudeSkills, { recursive: true });
+    await fs.mkdir(divergedDefault, { recursive: true });
+    await fs.mkdir(divergedKonfio, { recursive: true });
+    await fs.mkdir(customCodexSkills, { recursive: true });
+
+    const sharedMd = `---\nname: shared-skill\ndescription: Same across profiles\nmetadata:\n  author: acme\n---\n# Body\nIdentical.\n`;
+    await fs.writeFile(path.join(defaultClaudeSkills, "SKILL.md"), sharedMd);
+    await fs.writeFile(path.join(konfioClaudeSkills, "SKILL.md"), sharedMd);
+
+    await fs.writeFile(
+      path.join(divergedDefault, "SKILL.md"),
+      `---\nname: diverged-skill\ndescription: Default copy\nmetadata:\n  author: acme\n---\n# Default\n`,
+    );
+    await fs.writeFile(
+      path.join(divergedKonfio, "SKILL.md"),
+      `---\nname: diverged-skill\ndescription: Konfio copy\nmetadata:\n  author: acme\n---\n# Konfio\n`,
+    );
+
+    const customProfiles = [
+      { harnessId: "codex", name: "work", path: path.join(root, "custom-codex") },
+    ];
+    const profiles = discoverHarnessProfiles(customProfiles, home);
+    expect(profiles.some((p) => p.harnessId === "claude" && p.name === "default")).toBe(true);
+    expect(profiles.some((p) => p.harnessId === "claude" && p.name === "konfio")).toBe(true);
+    expect(profiles.some((p) => p.harnessId === "codex" && p.name === "work")).toBe(true);
+
+    const harnesses = resolveHarnesses([], home, customProfiles).filter((h) => h.id === "claude");
+    const service = new InventoryService(
+      new FsSkillScanner(),
+      noopCli,
+      new TiktokenCounter(),
+      noopGit,
+    );
+
+    const snapshot = await service.scan(
+      harnesses,
+      {
+        workspaceRoots: [],
+        customHarnesses: [],
+        profiles: customProfiles,
+        maxScanDepth: 2,
+        checkRemoteUpdates: false,
+      },
+      profiles,
+    );
+
+    const shared = snapshot.skills.find((s) => s.name === "shared-skill");
+    expect(shared).toBeDefined();
+    expect(shared?.exposures.map((e) => e.profile).sort()).toEqual(["default", "konfio"]);
+    expect(shared?.exposures.every((e) => Boolean(e.profilePath))).toBe(true);
+    expect(shared?.hasDrift).toBe(false);
+    expect(shared?.duplicates).toBeUndefined();
+
+    const diverged = snapshot.skills.find((s) => s.name === "diverged-skill");
+    expect(diverged).toBeDefined();
+    expect(diverged?.hasDrift).toBe(true);
+    expect(diverged?.driftDetails?.reasons).toContain("content-divergence");
   });
 });

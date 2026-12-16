@@ -7,6 +7,7 @@ export interface SkillExposure {
   readonly harnessId: HarnessId;
   readonly scope: Scope;
   readonly profile?: string;
+  readonly profilePath?: string;
   readonly path: string;
   readonly skillFilePath: string;
   readonly linkType: LinkType;

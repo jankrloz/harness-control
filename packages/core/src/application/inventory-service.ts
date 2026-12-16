@@ -5,6 +5,7 @@ import type {
   DuplicateInfo,
   DuplicateReason,
   HarnessDefinition,
+  HarnessProfile,
   InventorySnapshot,
   PackageManager,
   Provenance,
@@ -76,13 +77,17 @@ export class InventoryService {
   async scan(
     harnesses: readonly HarnessDefinition[],
     config: HarnessManagerConfig,
+    profiles?: readonly HarnessProfile[],
   ): Promise<InventorySnapshot> {
     const [globalExposures, projectExposures, cliResult, usageMap] = await Promise.all([
-      this.scanner.scanGlobalHarnesses(harnesses),
+      this.scanner.scanGlobalHarnesses(harnesses, profiles),
       config.workspaceRoots.length > 0
         ? this.scanner.scanWorkspaces(config.workspaceRoots, harnesses, config.maxScanDepth)
         : Promise.resolve([]),
-      this.nativeCli.discoverAll(harnesses),
+      this.nativeCli.discoverAll(harnesses, {
+        workspaceRoots: config.workspaceRoots,
+        ...(profiles ? { profiles } : {}),
+      }),
       this.usageInspector ? this.usageInspector.collectUsage() : Promise.resolve(new Map()),
     ]);
 
@@ -235,6 +240,7 @@ export class InventoryService {
       harnessId: e.harnessId,
       scope: e.scope,
       ...(e.profile ? { profile: e.profile } : {}),
+      ...(e.profilePath ? { profilePath: e.profilePath } : {}),
       path: e.path,
       skillFilePath: e.skillFilePath,
       linkType: e.linkType,
@@ -254,12 +260,7 @@ export class InventoryService {
     const distinctHashSet = new Set(
       exposures.map((e) => e.contentHash).filter((h): h is string => Boolean(h)),
     );
-    const physicalPaths = new Set(
-      exposures
-        .filter((e) => e.linkType !== "symlink-broken")
-        .map((e) => e.symlinkTarget ?? e.path),
-    );
-    const physicalCopies = physicalPaths.size;
+    const physicalCopies = countEffectivePhysicalCopies(exposures);
 
     const managerSet = new Set<PackageManager>();
     managerSet.add(owningManager);
@@ -304,6 +305,7 @@ export class InventoryService {
         path: e.path,
         scope: e.scope,
         harnessId: e.harnessId,
+        ...(e.profile ? { profile: e.profile } : {}),
         linkType: e.linkType,
         ...(e.contentHash ? { contentHash: e.contentHash } : {}),
         ...(copyManager ? { manager: copyManager } : {}),
@@ -368,10 +370,36 @@ export class InventoryService {
   }
 }
 
-function countPhysicalCopies(exposures: readonly SkillExposure[]): number {
-  return new Set(
-    exposures.filter((e) => e.linkType !== "symlink-broken").map((e) => e.symlinkTarget ?? e.path),
-  ).size;
+function countEffectivePhysicalCopies(exposures: readonly SkillExposure[]): number {
+  const logicalPaths = new Set<string>();
+  const perHarnessProfileTargets = new Map<string, Set<string>>();
+
+  for (const e of exposures) {
+    if (e.linkType === "symlink-broken") continue;
+    const physical = e.symlinkTarget ?? e.path;
+    if (e.scope === "global") {
+      const profileBucket = e.profile ?? "default";
+      const key = `${e.harnessId}:${profileBucket}`;
+      const seenInProfile = perHarnessProfileTargets.get(key) ?? new Set<string>();
+      seenInProfile.add(physical);
+      perHarnessProfileTargets.set(key, seenInProfile);
+
+      if (seenInProfile.size > 1) {
+        logicalPaths.add(`${key}:${physical}`);
+      } else {
+        const contentOrPathKey = e.contentHash ? `hash:${e.contentHash}` : `path:${physical}`;
+        logicalPaths.add(
+          e.symlinkTarget
+            ? `target:${e.symlinkTarget}`
+            : `global:${e.harnessId}:${contentOrPathKey}`,
+        );
+      }
+    } else {
+      logicalPaths.add(e.symlinkTarget ? `target:${e.symlinkTarget}` : `project:${physical}`);
+    }
+  }
+
+  return logicalPaths.size;
 }
 
 function annotateDuplicates(skills: readonly SkillRecord[]): SkillRecord[] {
@@ -400,7 +428,8 @@ function annotateDuplicates(skills: readonly SkillRecord[]): SkillRecord[] {
   return skills.map((s) => {
     const reasons: DuplicateReason[] = [];
     const siblingMap = new Map<string, string>();
-    const physicalCopies = s.driftDetails?.physicalCopies ?? countPhysicalCopies(s.exposures);
+    const physicalCopies =
+      s.driftDetails?.physicalCopies ?? countEffectivePhysicalCopies(s.exposures);
 
     const hashes = new Set(
       s.exposures.map((e) => e.contentHash).filter((h): h is string => Boolean(h)),
@@ -466,6 +495,7 @@ function annotateDuplicates(skills: readonly SkillRecord[]): SkillRecord[] {
               path: e.path,
               scope: e.scope,
               harnessId: e.harnessId,
+              ...(e.profile ? { profile: e.profile } : {}),
               linkType: e.linkType,
               ...(e.contentHash ? { contentHash: e.contentHash } : {}),
               manager: s.provenance.owningManager,
