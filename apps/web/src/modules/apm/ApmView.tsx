@@ -1,3 +1,4 @@
+import type { ApmDependency, ApmManifestRecord, ApmSnapshot } from "@shared/contracts/contracts";
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -12,7 +13,6 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { ApmDependency, ApmManifestRecord, ApmSnapshot } from "../lib/contracts.js";
 
 export interface ApmViewProps {
   readonly apmData: ApmSnapshot | null;

@@ -12,7 +12,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { HarnessIcon } from "../HarnessIcon.js";
+import { HarnessIcon } from "@shared/components/HarnessIcon";
+import { ActionMenu } from "@shared/components/ui/action-menu";
+import { FilterSelect } from "@shared/components/ui/filter-select";
+import { ModalDialog } from "@shared/components/ui/modal-dialog";
 import type {
   HookCleanupMode,
   HookCleanupPreview,
@@ -20,10 +23,7 @@ import type {
   HookCleanupTarget,
   HookPrimitiveEntry,
   HooksResponse,
-} from "../lib/contracts.js";
-import { ActionMenu } from "./ui/action-menu.js";
-import { FilterSelect } from "./ui/filter-select.js";
-import { ModalDialog } from "./ui/modal-dialog.js";
+} from "@shared/contracts/contracts";
 
 const KNOWN_TOOL_GROUPS = [
   "orca",

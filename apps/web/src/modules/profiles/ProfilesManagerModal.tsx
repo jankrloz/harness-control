@@ -1,10 +1,10 @@
 import type { HarnessDefinition, HarnessId } from "@harness-control/core";
+import { HarnessIcon } from "@shared/components/HarnessIcon";
+import { FilterSelect } from "@shared/components/ui/filter-select";
+import { ModalDialog } from "@shared/components/ui/modal-dialog";
+import type { HarnessProfile, HarnessProfileConfig } from "@shared/contracts/contracts";
 import { AlertTriangle, CheckCircle2, FolderOpen, Plus, Trash2, UserCog } from "lucide-react";
 import { useState } from "react";
-import { HarnessIcon } from "../HarnessIcon.js";
-import type { HarnessProfile, HarnessProfileConfig } from "../lib/contracts.js";
-import { FilterSelect } from "./ui/filter-select.js";
-import { ModalDialog } from "./ui/modal-dialog.js";
 
 export interface ProfilesManagerModalProps {
   readonly open: boolean;

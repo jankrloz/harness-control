@@ -1,7 +1,7 @@
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
+import { cn } from "@shared/lib/utils";
 import { MoreHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
-import { cn } from "../../lib/utils";
 
 export interface ActionMenuItem {
   readonly id: string;

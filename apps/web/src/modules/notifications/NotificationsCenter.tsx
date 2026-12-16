@@ -1,3 +1,9 @@
+import { ModalDialog } from "@shared/components/ui/modal-dialog";
+import type {
+  NotificationItem,
+  NotificationKind,
+  OutdatedNotification,
+} from "@shared/contracts/contracts";
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -10,8 +16,6 @@ import {
   Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { NotificationItem, NotificationKind, OutdatedNotification } from "../lib/contracts.js";
-import { ModalDialog } from "./ui/modal-dialog.js";
 
 export interface NotificationsCenterProps {
   readonly open: boolean;
