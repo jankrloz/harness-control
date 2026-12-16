@@ -1,10 +1,13 @@
 import type {
   ActionResult,
+  ApmSnapshot,
   CleanupActionChoice,
   CleanupCandidate,
   CleanupPreviewResponse,
   CleanupQueueItem,
   DryRunPreview,
+  OutdatedNotification,
+  PrimitiveEntry,
   PrimitiveKind,
   PrimitivesSnapshot,
   RemoveTargetScope,
@@ -12,7 +15,13 @@ import type {
   SessionSummary,
   SkillRecord,
 } from "@harness-control/core";
-import type { DaemonClient, DaemonStatus, InventoryResponse } from "@harness-control/server";
+import type {
+  DaemonClient,
+  DaemonStatus,
+  HooksResponse,
+  InventoryResponse,
+  ProfilesResponse,
+} from "@harness-control/server";
 import {
   render,
   useCallback,
@@ -22,6 +31,9 @@ import {
   useState,
   useTerminalSize,
 } from "@termuijs/jsx";
+import { getLaunchAgentStatus, toHookCleanupTarget } from "./daemon-bridge.js";
+
+type PrimitiveTabKind = Exclude<PrimitiveKind, "skill"> | "apm";
 
 type ModuleId =
   | "overview"
@@ -137,7 +149,11 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
   const [sessionIdx, setSessionIdx] = useState(0);
   const [selectedSessionDetail, setSelectedSessionDetail] = useState<SessionDetail | null>(null);
   const [primitives, setPrimitives] = useState<PrimitivesSnapshot | null>(null);
-  const [primitiveKind, setPrimitiveKind] = useState<Exclude<PrimitiveKind, "skill">>("mcp");
+  const [hooksData, setHooksData] = useState<HooksResponse | null>(null);
+  const [apmData, setApmData] = useState<ApmSnapshot | null>(null);
+  const [profilesData, setProfilesData] = useState<ProfilesResponse | null>(null);
+  const [notifications, setNotifications] = useState<OutdatedNotification | null>(null);
+  const [primitiveKind, setPrimitiveKind] = useState<PrimitiveTabKind>("mcp");
   const [primitiveIdx, setPrimitiveIdx] = useState(0);
   const [skillMenuOpen, setSkillMenuOpen] = useState(false);
 
@@ -145,16 +161,24 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
     async (refresh = false) => {
       try {
         setError(null);
-        const [res, status, prims, sess] = await Promise.all([
+        const [res, status, prims, sess, hooks, apm, profs, notifs] = await Promise.all([
           client.getInventory(refresh),
           client.getStatus(),
-          client.getPrimitives().catch(() => null),
+          client.getPrimitives(refresh).catch(() => null),
           client.getSessions().catch(() => ({ sessions: [] as SessionSummary[], total: 0 })),
+          client.getHooks(refresh ? { refresh: true } : {}).catch(() => null),
+          client.getApm(refresh ? { refresh: true } : {}).catch(() => null),
+          client.getProfiles().catch(() => null),
+          client.getNotifications(refresh).catch(() => null),
         ]);
         setData(res);
         setDaemonStatus(status);
         if (prims) setPrimitives(prims);
         setSessions(sess.sessions);
+        if (hooks) setHooksData(hooks);
+        if (apm) setApmData(apm);
+        if (profs) setProfilesData(profs);
+        if (notifs) setNotifications(notifs);
       } catch (err) {
         setDaemonStatus(null);
         setError(err instanceof Error ? err.message : String(err));
@@ -164,14 +188,12 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
   );
 
   useEffect(() => {
-    if (!initialData) {
-      void load(false);
-    }
+    void load(false);
     const timer = setInterval(() => {
       void client.getStatus().then(setDaemonStatus);
     }, 5000);
     return () => clearInterval(timer);
-  }, [client, initialData, load]);
+  }, [client, load]);
 
   const skills: readonly SkillRecord[] = useMemo(() => {
     const raw = data?.snapshot.skills ?? [];
@@ -253,6 +275,23 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
       .catch(() => undefined);
   }, [activeModule, cleanupQueue, client]);
 
+  const hookEntries: readonly PrimitiveEntry[] = useMemo(
+    () => hooksData?.hooks ?? primitives?.hooks ?? [],
+    [hooksData, primitives],
+  );
+
+  const primitiveCount = useMemo(() => {
+    if (primitiveKind === "mcp") return primitives?.mcpServers.length ?? 0;
+    if (primitiveKind === "hook") return hookEntries.length;
+    if (primitiveKind === "command") return primitives?.commands.length ?? 0;
+    if (primitiveKind === "lsp") return primitives?.lsps.length ?? 0;
+    if (primitiveKind === "prompt") return primitives?.prompts.length ?? 0;
+    return apmData?.manifests.length ?? 0;
+  }, [primitiveKind, primitives, hookEntries, apmData]);
+
+  const clampedPrimitiveIdx = Math.min(primitiveIdx, Math.max(primitiveCount - 1, 0));
+  const selectedHook = primitiveKind === "hook" ? hookEntries[clampedPrimitiveIdx] : undefined;
+
   const cycleModule = (delta: number) => {
     setActiveModule((cur) => {
       const idx = MODULES.findIndex((m) => m.id === cur);
@@ -313,15 +352,32 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
             key: "p",
             action: () => {
               if (activeModule !== "primitives") return;
-              const kinds: readonly Exclude<PrimitiveKind, "skill">[] = [
+              const kinds: readonly PrimitiveTabKind[] = [
                 "mcp",
                 "hook",
                 "command",
                 "lsp",
                 "prompt",
+                "apm",
               ];
               setPrimitiveKind((cur) => kinds[(kinds.indexOf(cur) + 1) % kinds.length] ?? "mcp");
               setPrimitiveIdx(0);
+            },
+          },
+          {
+            key: "N",
+            action: () => {
+              void client
+                .ackNotifications({ all: true })
+                .then((res) => {
+                  setNotifications(res.notifications);
+                  setStatusMessage(
+                    res.acknowledgedIds.length > 0
+                      ? `Acknowledged ${res.acknowledgedIds.length} notification(s).`
+                      : "All notifications already acknowledged.",
+                  );
+                })
+                .catch(() => setStatusMessage("Failed to acknowledge notifications."));
             },
           },
           {
@@ -440,17 +496,7 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
               } else if (activeModule === "sessions") {
                 setSessionIdx((i) => Math.min(Math.max(sessions.length - 1, 0), i + 1));
               } else if (activeModule === "primitives") {
-                const count =
-                  primitiveKind === "mcp"
-                    ? (primitives?.mcpServers.length ?? 0)
-                    : primitiveKind === "hook"
-                      ? (primitives?.hooks.length ?? 0)
-                      : primitiveKind === "command"
-                        ? (primitives?.commands.length ?? 0)
-                        : primitiveKind === "lsp"
-                          ? (primitives?.lsps.length ?? 0)
-                          : (primitives?.prompts.length ?? 0);
-                setPrimitiveIdx((i) => Math.min(Math.max(count - 1, 0), i + 1));
+                setPrimitiveIdx((i) => Math.min(Math.max(primitiveCount - 1, 0), i + 1));
               } else {
                 setSelectedIdx((i) => Math.min(Math.max(skills.length - 1, 0), i + 1));
               }
@@ -463,6 +509,8 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
                 setCleanupIdx((i) => Math.min(Math.max(cleanupCandidates.length - 1, 0), i + 1));
               } else if (activeModule === "sessions") {
                 setSessionIdx((i) => Math.min(Math.max(sessions.length - 1, 0), i + 1));
+              } else if (activeModule === "primitives") {
+                setPrimitiveIdx((i) => Math.min(Math.max(primitiveCount - 1, 0), i + 1));
               } else {
                 setSelectedIdx((i) => Math.min(Math.max(skills.length - 1, 0), i + 1));
               }
@@ -489,6 +537,8 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
                 setCleanupIdx((i) => Math.max(0, i - 1));
               } else if (activeModule === "sessions") {
                 setSessionIdx((i) => Math.max(0, i - 1));
+              } else if (activeModule === "primitives") {
+                setPrimitiveIdx((i) => Math.max(0, i - 1));
               } else {
                 setSelectedIdx((i) => Math.max(0, i - 1));
               }
@@ -497,6 +547,20 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
           {
             key: "x",
             action: () => {
+              if (activeModule === "primitives" && primitiveKind === "hook" && selectedHook) {
+                const req = {
+                  targets: [toHookCleanupTarget(selectedHook)],
+                  mode: "remove" as const,
+                  confirmManual: true,
+                };
+                void client.previewHookCleanup(req).then((preview) => {
+                  setPendingPreview({
+                    preview,
+                    execute: () => client.executeHookCleanup(req),
+                  });
+                });
+                return;
+              }
               if (activeModule === "cleanup") {
                 if (cleanupQueue.length === 0) return;
                 void client.previewCleanup(cleanupQueue).then((res) => {
@@ -597,6 +661,18 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
 
   const brokenCount = data.snapshot.skills.filter((s) => s.hasBrokenLinks).length;
   const driftCount = data.snapshot.skills.filter((s) => s.hasDrift).length;
+  const outdatedSkillsCount = data.snapshot.skills.filter(
+    (s) => s.provenance.updateStatus.updateAvailable,
+  ).length;
+  const brokenHooksCount =
+    hooksData?.brokenCount ??
+    daemonStatus?.brokenHooksCount ??
+    hookEntries.filter((h) => h.hook?.broken || h.hook?.targetExists === false).length;
+  const apmOutdatedCount = apmData?.outdatedCount ?? 0;
+  const totalOutdatedCount = daemonStatus?.outdatedCount ?? outdatedSkillsCount + apmOutdatedCount;
+  const unreadAlerts = notifications?.unreadCount ?? daemonStatus?.unreadNotificationsCount ?? 0;
+  const profilesCount = profilesData?.profiles.length ?? 0;
+  const launchAgent = getLaunchAgentStatus();
   const maxHarnessDesc = Math.max(
     1,
     ...data.telemetry.byHarness.map((h) => h.tokens.descriptionTokens),
@@ -607,13 +683,17 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
   const daemonBadge = daemonStatus
     ? `DAEMON ONLINE :${daemonStatus.port} (pid ${daemonStatus.pid}, up ${daemonStatus.uptimeSeconds}s)`
     : "DAEMON OFFLINE";
+  const alertsBadge =
+    unreadAlerts > 0 || totalOutdatedCount > 0 || brokenHooksCount > 0
+      ? `ALERTS: ${unreadAlerts} unread | ${totalOutdatedCount} outdated | ${brokenHooksCount} broken hooks`
+      : "ALERTS: 0";
 
   return (
     <col padding={0} gap={0} width="100%" height="100%">
       {/* Top Status Header */}
       <box border="round" borderColor="cyan" height={3} width="100%" flexDirection="column">
         <text bold color={daemonStatus ? "cyan" : "red"}>
-          {` harness-control › ${activeLabel.padEnd(14)} | ${daemonBadge}`}
+          {` harness-control › ${activeLabel.padEnd(12)} | ${daemonBadge} | ${alertsBadge} | Profiles: ${profilesCount}`}
         </text>
       </box>
 
@@ -652,8 +732,8 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
           <text color={primitives && primitives.mcpServers.length > 0 ? "cyan" : "gray"}>
             {` ○ MCPs (${primitives?.mcpServers.length ?? 0})`}
           </text>
-          <text color={primitives && primitives.hooks.length > 0 ? "cyan" : "gray"}>
-            {` ○ Hooks (${primitives?.hooks.length ?? 0})`}
+          <text color={hookEntries.length > 0 ? "cyan" : "gray"}>
+            {` ○ Hooks (${hookEntries.length})`}
           </text>
           <text color={primitives && primitives.commands.length > 0 ? "cyan" : "gray"}>
             {` ○ Commands (${primitives?.commands.length ?? 0})`}
@@ -664,13 +744,25 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
           <text color={primitives && primitives.prompts.length > 0 ? "cyan" : "gray"}>
             {` ○ Prompts (${primitives?.prompts.length ?? 0})`}
           </text>
+          <text color={apmData && apmData.totalManifests > 0 ? "cyan" : "gray"}>
+            {` ○ APM (${apmData?.totalManifests ?? 0}${apmOutdatedCount > 0 ? ` · ${apmOutdatedCount}!` : ""})`}
+          </text>
           <divider />
           <text bold dim>
             {" "}
-            HEALTH
+            HEALTH & PROFILES
           </text>
           <text color={brokenCount > 0 ? "red" : "green"}> Broken links: {brokenCount}</text>
+          <text color={brokenHooksCount > 0 ? "red" : "green"}>
+            {" "}
+            Broken hooks: {brokenHooksCount}
+          </text>
           <text color={driftCount > 0 ? "yellow" : "green"}> Project drift: {driftCount}</text>
+          <text color={totalOutdatedCount > 0 ? "yellow" : "green"}>
+            {" "}
+            Outdated: {totalOutdatedCount}
+          </text>
+          <text color="cyan"> Profiles: {profilesCount}</text>
         </box>
 
         {/* Right Active Module Panel */}
@@ -816,20 +908,24 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
               <box
                 border="round"
                 borderColor="green"
-                height={5}
+                height={6}
                 width="100%"
                 flexDirection="column"
               >
                 <text bold color="green">
                   {" "}
-                  Core Daemon & Modules
+                  Core Daemon, Profiles, APM & Alerts
                 </text>
                 <text color="green">
-                  {` Status: ${daemonStatus ? `ONLINE on http://${daemonStatus.host}:${daemonStatus.port} | PID: ${daemonStatus.pid} | Last scan: ${daemonStatus.lastScanAt ?? "pending"}` : "OFFLINE"}`}
+                  {` Daemon: ${daemonStatus ? `ONLINE http://${daemonStatus.host}:${daemonStatus.port} | PID ${daemonStatus.pid} | Last scan: ${daemonStatus.lastScanAt ?? "pending"}` : "OFFLINE"}`}
+                </text>
+                <text color={totalOutdatedCount + brokenHooksCount > 0 ? "yellow" : "cyan"}>
+                  {` Profiles: ${profilesCount} | APM: ${apmData?.totalManifests ?? 0} manifests (${apmOutdatedCount} outdated) | Hooks: ${hookEntries.length} (${brokenHooksCount} broken) | Alerts: ${unreadAlerts} unread`}
                 </text>
                 <text dim>
                   {" "}
-                  Navigate: [2] Skills [3] Tokens [4] Projects [5] Sources [6] Daemon | [Tab] Next
+                  Navigate: [1] Overview [2] Sessions [3] Tokens [4] Skills [5] Primitives [6]
+                  Cleanup [7] Projects [8] Sources [9] Daemon | [N] Ack Alerts
                 </text>
               </box>
             </box>
@@ -853,18 +949,26 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
                   visibleSkills.map((s, idx) => {
                     const abs = windowStart + idx;
                     const active = abs === clampedIdx;
-                    const harnesses = Array.from(new Set(s.exposures.map((e) => e.harnessId))).join(
-                      ",",
-                    );
+                    const harnesses = Array.from(
+                      new Set(
+                        s.exposures.map((e) =>
+                          e.profile && e.profile !== "default"
+                            ? `${e.harnessId}:${e.profile}`
+                            : e.harnessId,
+                        ),
+                      ),
+                    ).join(",");
+                    const isOutdated = s.provenance.updateStatus.updateAvailable;
                     return (
                       <text key={s.id} color={active ? "cyan" : "white"} bold={active}>
                         {active ? " ▸ " : "   "}
                         {s.name.slice(0, 23).padEnd(24)}{" "}
                         {s.provenance.author.slice(0, 14).padEnd(15)}{" "}
                         {s.provenance.owningManager.padEnd(13)}{" "}
-                        {String(s.tokens.descriptionTokens).padStart(4)}t [{harnesses.slice(0, 16)}]
+                        {String(s.tokens.descriptionTokens).padStart(4)}t [{harnesses.slice(0, 18)}]
                         {s.hasBrokenLinks ? " [BROKEN]" : ""}
                         {s.hasDrift ? " [DRIFT]" : ""}
+                        {isOutdated ? " [OUTDATED]" : ""}
                       </text>
                     );
                   })
@@ -875,7 +979,7 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
                 <box
                   border="round"
                   borderColor="brightBlack"
-                  height={6}
+                  height={7}
                   width="100%"
                   flexDirection="column"
                 >
@@ -885,6 +989,9 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
                   <text dim>{` ${selectedSkill.description || "No description"}`}</text>
                   <text>
                     {` Tokens: desc=${selectedSkill.tokens.descriptionTokens} | fm=${selectedSkill.tokens.frontmatterTokens} | body=${selectedSkill.tokens.bodyTokens} | full=${selectedSkill.tokens.fullTokens} | projects=${selectedSkill.projectCount}`}
+                  </text>
+                  <text dim>
+                    {` Profiles: ${Array.from(new Set(selectedSkill.exposures.map((e) => `${e.harnessId}:${e.profile ?? "default"}`))).join(", ")}`}
                   </text>
                   <text color="cyan"> Actions: [x] Remove [U] Upgrade [m] Migrate to APM</text>
                 </box>
@@ -955,23 +1062,45 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
           )}
 
           {activeModule === "sources" && (
-            <box
-              border="round"
-              borderColor="magenta"
-              flexGrow={1}
-              width="100%"
-              flexDirection="column"
-            >
-              <text bold color="magenta">
-                {" "}
-                Source Catalogs (Installed / Available / Deprecated)
-              </text>
-              {data.sources.slice(0, 14).map((src) => (
-                <text key={src.sourceId} color="white">
-                  {` ${(src.marketplaceName ?? src.sourceRepo ?? src.author).slice(0, 32).padEnd(33)} [${src.owningManager.padEnd(13)}] inst:${String(src.installedCount).padStart(2)} avail:${String(src.availableCount).padStart(2)} depr:${String(src.deprecatedCount).padStart(2)}`}
+            <row gap={1} flexGrow={1} width="100%">
+              <box
+                border="round"
+                borderColor="magenta"
+                flexGrow={1}
+                height="100%"
+                flexDirection="column"
+              >
+                <text bold color="magenta">
+                  {" "}
+                  Source Catalogs (Installed / Available / Deprecated)
                 </text>
-              ))}
-            </box>
+                {data.sources.slice(0, 14).map((src) => (
+                  <text key={src.sourceId} color="white">
+                    {` ${(src.marketplaceName ?? src.sourceRepo ?? src.author).slice(0, 28).padEnd(29)} [${src.owningManager.padEnd(11)}] i:${String(src.installedCount).padStart(2)} a:${String(src.availableCount).padStart(2)} d:${String(src.deprecatedCount).padStart(2)}`}
+                  </text>
+                ))}
+              </box>
+              <box
+                border="round"
+                borderColor="cyan"
+                flexGrow={1}
+                height="100%"
+                flexDirection="column"
+              >
+                <text bold color="cyan">
+                  {` APM Manifests (${apmData?.totalManifests ?? 0} · ${apmOutdatedCount} outdated)`}
+                </text>
+                {!apmData || apmData.manifests.length === 0 ? (
+                  <text dim> No apm.yml / apm.yaml manifests found.</text>
+                ) : (
+                  apmData.manifests.slice(0, 14).map((m) => (
+                    <text key={m.id} color={m.outdatedCount > 0 ? "yellow" : "green"}>
+                      {` [${m.scope.padEnd(7)}] ${m.name.slice(0, 22).padEnd(23)} deps:${String(m.totalDependencies).padStart(2)} out:${String(m.outdatedCount).padStart(2)} ${m.hasLockfile ? "lock" : "nolock"}`}
+                    </text>
+                  ))
+                )}
+              </box>
+            </row>
           )}
 
           {activeModule === "daemon" && (
@@ -996,10 +1125,25 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
                   <text>
                     {` Cached:      ${daemonStatus.cachedSkillsCount} skills across ${daemonStatus.harnessesCount} harnesses`}
                   </text>
+                  <text>
+                    {` Scheduler:   ${daemonStatus.schedulerRunning ? `active (${Math.round(daemonStatus.scanIntervalMs / 60000)}m)` : "inactive"} | Outdated: ${daemonStatus.outdatedCount} | Broken hooks: ${daemonStatus.brokenHooksCount} | Unread: ${daemonStatus.unreadNotificationsCount}`}
+                  </text>
                 </box>
               )}
               <divider />
-              <text dim> Press [r] to trigger a fresh scan via the daemon.</text>
+              <text bold color="cyan">
+                {" "}
+                macOS LaunchAgent & Profiles
+              </text>
+              <text>
+                {launchAgent.supported
+                  ? ` LaunchAgent: ${launchAgent.installed ? (launchAgent.loaded ? `installed & loaded (pid ${launchAgent.pid ?? "-"})` : "installed (not loaded)") : "not installed"} — ${launchAgent.plistPath}`
+                  : " LaunchAgent: unsupported on this OS"}
+              </text>
+              <text dim>{` Logs:        ${launchAgent.logPath}`}</text>
+              <text>{` Profiles:    ${profilesData?.profiles.map((p) => `${p.harnessId}:${p.name}`).join(", ") || "none"}`}</text>
+              <divider />
+              <text dim> Press [r] to trigger a fresh scan or [N] to acknowledge alerts.</text>
             </box>
           )}
 
@@ -1112,68 +1256,175 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
           )}
 
           {activeModule === "primitives" && (
-            <box
-              border="round"
-              borderColor="brightBlack"
-              flexDirection="column"
-              flexGrow={1}
-              width="100%"
-              padding={1}
-            >
-              <text bold color="cyan">
-                {` Primitives — ${primitiveKind.toUpperCase()} (${primitives?.summary.totalPrimitives ?? 0} total · ${primitives?.summary.driftedCount ?? 0} drifted · ${primitives?.summary.totalEstimatedTokens ?? 0} tok) ([p] switch kind)`}
-              </text>
-              <divider />
-              {!primitives ? (
-                <text dim> Loading primitives...</text>
-              ) : (
-                (() => {
-                  const list =
-                    primitiveKind === "mcp"
-                      ? primitives.mcpServers.map((m) => ({
-                          id: `${m.name}:${m.transport}`,
-                          name: m.name,
-                          detail: m.commandOrUrl,
-                          harness: m.harnesses.join(","),
-                          manager: m.owningManager,
-                          scope: m.scope,
-                          hasDrift: m.hasDrift,
-                          tokens: m.estimatedTokens,
-                        }))
-                      : (primitiveKind === "hook"
-                          ? primitives.hooks
-                          : primitiveKind === "command"
-                            ? primitives.commands
-                            : primitiveKind === "lsp"
-                              ? primitives.lsps
-                              : primitives.prompts
-                        ).map((entry) => ({
-                          id: entry.id,
-                          name: entry.name,
-                          detail: entry.detail ?? entry.path,
-                          harness: entry.harnessId,
-                          manager: entry.owningManager,
-                          scope: entry.scope,
-                          hasDrift: entry.hasDrift,
-                          tokens: entry.estimatedTokens,
-                        }));
-                  if (list.length === 0) {
-                    return <text dim> No {primitiveKind} entries found.</text>;
-                  }
-                  return list.slice(0, pageSize).map((item, idx) => {
-                    const isActive = idx === primitiveIdx;
-                    const driftFlag = item.hasDrift ? "!DRIFT" : "ok    ";
-                    return (
-                      <text
-                        key={item.id}
-                        bold={isActive}
-                        color={isActive ? "cyan" : item.hasDrift ? "yellow" : "white"}
-                      >
-                        {`${isActive ? ">" : " "} [${item.manager.slice(0, 8).padEnd(8)}] ${item.name.slice(0, 22).padEnd(22)} ${item.scope.padEnd(7)} ${driftFlag} ${String(item.tokens).padStart(5)}t ${item.harness.slice(0, 14)}`}
-                      </text>
+            <box flexDirection="column" flexGrow={1} width="100%" gap={1}>
+              <box
+                border="round"
+                borderColor="brightBlack"
+                flexDirection="column"
+                flexGrow={1}
+                width="100%"
+                padding={1}
+              >
+                <text bold color="cyan">
+                  {` Primitives — ${primitiveKind.toUpperCase()} (${primitives?.summary.totalPrimitives ?? 0} total · ${primitives?.summary.driftedCount ?? 0} drifted · Broken hooks: ${brokenHooksCount} · APM: ${apmData?.totalManifests ?? 0}/${apmOutdatedCount} out · Profiles: ${profilesCount}) ([p] switch)`}
+                </text>
+                <divider />
+                {!primitives && primitiveKind !== "apm" ? (
+                  <text dim> Loading primitives...</text>
+                ) : primitiveKind === "apm" ? (
+                  (() => {
+                    const manifests = apmData?.manifests ?? [];
+                    if (manifests.length === 0) {
+                      return <text dim> No apm.yml / apm.yaml manifests discovered.</text>;
+                    }
+                    const pWin = Math.max(
+                      0,
+                      Math.min(
+                        clampedPrimitiveIdx - Math.floor(pageSize / 2),
+                        Math.max(0, manifests.length - pageSize),
+                      ),
                     );
-                  });
-                })()
+                    return manifests.slice(pWin, pWin + pageSize).map((m, idx) => {
+                      const isActive = pWin + idx === clampedPrimitiveIdx;
+                      return (
+                        <text
+                          key={m.id}
+                          bold={isActive}
+                          color={isActive ? "cyan" : m.outdatedCount > 0 ? "yellow" : "green"}
+                        >
+                          {`${isActive ? ">" : " "} [${m.scope.padEnd(7)}] ${m.name.slice(0, 24).padEnd(24)} deps:${String(m.totalDependencies).padStart(2)} out:${String(m.outdatedCount).padStart(2)} ${m.hasLockfile ? "[locked]  " : "[no-lock] "} ${m.manifestPath.slice(-40)}`}
+                        </text>
+                      );
+                    });
+                  })()
+                ) : primitiveKind === "hook" ? (
+                  (() => {
+                    if (hookEntries.length === 0) {
+                      return <text dim> No hook entries found.</text>;
+                    }
+                    const hookPage = Math.max(4, pageSize - 7);
+                    const hWin = Math.max(
+                      0,
+                      Math.min(
+                        clampedPrimitiveIdx - Math.floor(hookPage / 2),
+                        Math.max(0, hookEntries.length - hookPage),
+                      ),
+                    );
+                    return hookEntries.slice(hWin, hWin + hookPage).map((entry, idx) => {
+                      const isActive = hWin + idx === clampedPrimitiveIdx;
+                      const h = entry.hook;
+                      const toolGroup = (h?.toolGroup ?? "manual").slice(0, 12).padEnd(12);
+                      const prof = (entry.profile ?? h?.profile ?? "default").slice(0, 12);
+                      const harnessProf = `${entry.harnessId}:${prof}`.slice(0, 19).padEnd(19);
+                      const eventName = (h?.event ?? entry.name).slice(0, 18).padEnd(18);
+                      const isBroken = Boolean(h?.broken || h?.targetExists === false);
+                      return (
+                        <text
+                          key={entry.id}
+                          bold={isActive}
+                          color={
+                            isActive
+                              ? "cyan"
+                              : isBroken
+                                ? "red"
+                                : entry.hasDrift
+                                  ? "yellow"
+                                  : "white"
+                          }
+                        >
+                          {`${isActive ? ">" : " "} [${toolGroup}] ${eventName} ${harnessProf} mgr:${entry.owningManager.slice(0, 10).padEnd(10)} ${isBroken ? "[BROKEN TARGET]" : "[ok]           "}`}
+                        </text>
+                      );
+                    });
+                  })()
+                ) : (
+                  (() => {
+                    const list =
+                      primitiveKind === "mcp"
+                        ? primitives!.mcpServers.map((m) => ({
+                            id: `${m.name}:${m.transport}`,
+                            name: m.name,
+                            detail: m.commandOrUrl,
+                            harness: m.harnesses.join(","),
+                            manager: m.owningManager,
+                            scope: m.scope,
+                            hasDrift: m.hasDrift,
+                            tokens: m.estimatedTokens,
+                          }))
+                        : (primitiveKind === "command"
+                            ? primitives!.commands
+                            : primitiveKind === "lsp"
+                              ? primitives!.lsps
+                              : primitives!.prompts
+                          ).map((entry) => ({
+                            id: entry.id,
+                            name: entry.name,
+                            detail: entry.detail ?? entry.path,
+                            harness: entry.harnessId,
+                            manager: entry.owningManager,
+                            scope: entry.scope,
+                            hasDrift: entry.hasDrift,
+                            tokens: entry.estimatedTokens,
+                          }));
+                    if (list.length === 0) {
+                      return <text dim> No {primitiveKind} entries found.</text>;
+                    }
+                    const pWin = Math.max(
+                      0,
+                      Math.min(
+                        clampedPrimitiveIdx - Math.floor(pageSize / 2),
+                        Math.max(0, list.length - pageSize),
+                      ),
+                    );
+                    return list.slice(pWin, pWin + pageSize).map((item, idx) => {
+                      const isActive = pWin + idx === clampedPrimitiveIdx;
+                      const driftFlag = item.hasDrift ? "!DRIFT" : "ok    ";
+                      return (
+                        <text
+                          key={item.id}
+                          bold={isActive}
+                          color={isActive ? "cyan" : item.hasDrift ? "yellow" : "white"}
+                        >
+                          {`${isActive ? ">" : " "} [${item.manager.slice(0, 8).padEnd(8)}] ${item.name.slice(0, 22).padEnd(22)} ${item.scope.padEnd(7)} ${driftFlag} ${String(item.tokens).padStart(5)}t ${item.harness.slice(0, 14)}`}
+                        </text>
+                      );
+                    });
+                  })()
+                )}
+              </box>
+
+              {primitiveKind === "hook" && selectedHook && (
+                <box
+                  border="round"
+                  borderColor={
+                    selectedHook.hook?.broken || selectedHook.hook?.targetExists === false
+                      ? "red"
+                      : "brightBlack"
+                  }
+                  height={7}
+                  width="100%"
+                  flexDirection="column"
+                >
+                  <text bold color="white">
+                    {` Hook Inspector [${clampedPrimitiveIdx + 1}/${hookEntries.length}] ${selectedHook.hook?.event ?? selectedHook.name} (${selectedHook.hook?.toolGroup ?? "manual"})`}
+                  </text>
+                  <text dim>
+                    {` Profile: ${selectedHook.harnessId}:${selectedHook.profile ?? selectedHook.hook?.profile ?? "default"} | Matcher: ${selectedHook.hook?.matcher ?? "*"} | Manager: ${selectedHook.owningManager}`}
+                  </text>
+                  <text>
+                    {` Command: ${(selectedHook.hook?.command ?? selectedHook.detail ?? "-").slice(0, 100)}`}
+                  </text>
+                  <text
+                    color={
+                      selectedHook.hook?.broken || selectedHook.hook?.targetExists === false
+                        ? "red"
+                        : "green"
+                    }
+                  >
+                    {` Target: ${selectedHook.hook?.targetPath ?? "-"} (${selectedHook.hook?.targetExists === false ? "BROKEN - MISSING ON DISK" : "ok"}) | Config: ${selectedHook.hook?.configPath ?? selectedHook.path}`}
+                  </text>
+                  <text color="cyan"> Actions: [x] Remove / Cleanup Hook (dry-run preview)</text>
+                </box>
               )}
             </box>
           )}
@@ -1211,13 +1462,13 @@ function HarnessManagerTui({ client, initialData, initialStatus }: TuiProps) {
       <box height={1} width="100%">
         <text dim>
           {" "}
-          [1-9/Tab] Switch Module [r] Rescan [q] Quit
+          [1-9/Tab] Switch Module [r] Rescan [N] Ack Alerts [q] Quit
           {activeModule === "skills"
             ? "  |  [j/k] Navigate  [Enter] Actions  [b/d/u/c] Filter  [s] Sort"
             : activeModule === "sessions"
               ? "  |  [j/k] Navigate  [Enter] Inspect  [Esc] Back"
               : activeModule === "primitives"
-                ? "  |  [j/k] Navigate  [p] Switch Kind"
+                ? `  |  [j/k] Navigate  [p] Switch Kind${primitiveKind === "hook" ? "  [x] Cleanup Hook" : ""}`
                 : activeModule === "cleanup"
                   ? "  |  [j/k] Navigate  [space] Toggle  [a] Action  [s] Scope  [x] Execute"
                   : ""}
