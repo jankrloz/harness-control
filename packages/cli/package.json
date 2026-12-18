@@ -1,6 +1,6 @@
 {
   "name": "@harness-control/cli",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "bin": {
     "harness-control": "./dist/bin.js"
