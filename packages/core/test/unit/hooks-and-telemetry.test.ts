@@ -819,4 +819,66 @@ describe("Usage and session telemetry", () => {
     expect(usage.get("kanon-review")?.activationCount).toBe(1);
     expect(usage.get("kanon-review")?.lastHarness).toBe("antigravity");
   });
+
+  it("scanPrimitives resolves $ORCA_AGENT_HOOK_ROOT and $CLAUDE_PROJECT_DIR hook targets", async () => {
+    const home = await makeTempDir("hc-hook-vars-home-");
+    const workspaceRoot = await makeTempDir("hc-hook-vars-ws-");
+    const projectDir = path.join(workspaceRoot, "demo-proj");
+
+    const orcaHook = path.join(home, ".orca", "agent-hooks", "codex-hook.sh");
+    const projectHook = path.join(projectDir, ".claude", "hooks", "check.sh");
+    await writeFileEnsured(orcaHook, "#!/bin/sh\n");
+    await writeFileEnsured(projectHook, "#!/bin/sh\n");
+
+    await writeFileEnsured(
+      path.join(home, ".codex", "hooks.json"),
+      JSON.stringify({
+        hooks: {
+          Stop: [
+            {
+              hooks: [
+                {
+                  type: "command",
+                  command:
+                    'if [ -f "${ORCA_AGENT_HOOK_ROOT-}/agent-hooks/codex-hook.sh" ]; then /bin/sh "${ORCA_AGENT_HOOK_ROOT-}/agent-hooks/codex-hook.sh"; fi',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+
+    await writeFileEnsured(
+      path.join(projectDir, ".claude", "settings.json"),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "Bash",
+              hooks: [
+                { type: "command", command: 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/check.sh"' },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+
+    const snapshot = await scanPrimitives({
+      homeOverride: home,
+      workspaceRoots: [workspaceRoot],
+      maxScanDepth: 2,
+    });
+
+    const orcaEntry = snapshot.hooks.find((h) => h.harnessId === "codex");
+    expect(orcaEntry?.hook?.targetPath).toBe(orcaHook);
+    expect(orcaEntry?.hook?.targetExists).toBe(true);
+    expect(orcaEntry?.hook?.broken).toBe(false);
+
+    const projEntry = snapshot.hooks.find((h) => h.harnessId === "claude" && h.scope === "project");
+    expect(projEntry?.hook?.targetPath).toBe(projectHook);
+    expect(projEntry?.hook?.targetExists).toBe(true);
+    expect(projEntry?.hook?.broken).toBe(false);
+  });
 });

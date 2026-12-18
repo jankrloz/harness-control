@@ -51,8 +51,18 @@ export function expandHookVars(
     .replace(/\$\{SUPERSET_HOME_DIR\}/g, supersetHome)
     .replace(/\$SUPERSET_HOME_DIR\b/g, supersetHome);
 
+  const orcaHookRoot = process.env["ORCA_AGENT_HOOK_ROOT"] || path.join(home, ".orca");
+  out = out
+    .replace(/\$\{ORCA_AGENT_HOOK_ROOT-\}/g, orcaHookRoot)
+    .replace(/\$\{ORCA_AGENT_HOOK_ROOT\}/g, orcaHookRoot)
+    .replace(/\$ORCA_AGENT_HOOK_ROOT\b/g, orcaHookRoot);
+
   if (projectRoot) {
-    out = out.replace(/^\.(?=\/|\.(?:claude|cursor|gemini|kiro|codex)\b)/, projectRoot);
+    out = out
+      .replace(/\$\{CLAUDE_PROJECT_DIR-\}/g, projectRoot)
+      .replace(/\$\{CLAUDE_PROJECT_DIR\}/g, projectRoot)
+      .replace(/\$CLAUDE_PROJECT_DIR\b/g, projectRoot)
+      .replace(/^\.(?=\/|\.(?:claude|cursor|gemini|kiro|codex)\b)/, projectRoot);
   }
 
   return out;

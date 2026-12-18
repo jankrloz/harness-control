@@ -15,45 +15,66 @@ pub fn is_daemon_running() -> bool {
 }
 
 pub fn build_daemon_path() -> String {
-    let mut entries: Vec<String> = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        entries.push(format!("{home}/Library/pnpm/bin"));
-        entries.push(format!("{home}/.local/share/mise/shims"));
-        entries.push(format!("{home}/.vite-plus/bin"));
-        entries.push(format!("{home}/.local/bin"));
-    }
-    for extra in [
-        "/Users/jc/.vite-plus/bin",
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-    ] {
-        if !entries.iter().any(|e| e == extra) {
-            entries.push(extra.to_string());
+    let mut entries: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if !candidate.as_os_str().is_empty() && !entries.iter().any(|e| e == &candidate) {
+            entries.push(candidate);
         }
+    };
+
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home_path = PathBuf::from(home);
+        push_unique(home_path.join("Library").join("pnpm").join("bin"));
+        push_unique(
+            home_path
+                .join(".local")
+                .join("share")
+                .join("mise")
+                .join("shims"),
+        );
+        push_unique(home_path.join(".vite-plus").join("bin"));
+        push_unique(home_path.join(".local").join("bin"));
     }
-    if let Ok(existing) = std::env::var("PATH") {
-        for part in existing.split(':').filter(|s| !s.is_empty()) {
-            if !entries.iter().any(|e| e == part) {
-                entries.push(part.to_string());
-            }
+
+    #[cfg(unix)]
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        push_unique(PathBuf::from(extra));
+    }
+
+    if let Some(existing) = std::env::var_os("PATH") {
+        for part in std::env::split_paths(&existing) {
+            push_unique(part);
         }
     } else {
+        #[cfg(unix)]
         for sys in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
-            entries.push(sys.to_string());
+            push_unique(PathBuf::from(sys));
         }
     }
-    entries.join(":")
+
+    std::env::join_paths(&entries)
+        .map(|joined| joined.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| {
+            entries
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(if cfg!(windows) { ";" } else { ":" })
+        })
 }
 
 fn resolve_node_bin() -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(&home).join(".local/share/mise/shims/node"));
-        candidates.push(PathBuf::from(&home).join(".vite-plus/bin/node"));
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home_path = PathBuf::from(home);
+        candidates.push(home_path.join(".local/share/mise/shims/node"));
+        candidates.push(home_path.join(".vite-plus/bin/node"));
     }
-    candidates.push(PathBuf::from("/Users/jc/.vite-plus/bin/node"));
-    candidates.push(PathBuf::from("/opt/homebrew/bin/node"));
-    candidates.push(PathBuf::from("/usr/local/bin/node"));
+    #[cfg(unix)]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/bin/node"));
+        candidates.push(PathBuf::from("/usr/local/bin/node"));
+    }
 
     for candidate in candidates {
         if candidate.is_file() {
@@ -120,7 +141,7 @@ pub fn kill_daemon(app: &AppHandle) {
             let _ = proc.kill();
             let _ = proc.wait();
         }
-    }
+    };
 
     #[cfg(unix)]
     if let Ok(output) = Command::new("lsof").args(["-ti", "tcp:4318"]).output() {

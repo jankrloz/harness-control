@@ -1,7 +1,7 @@
 node_modules/
 .pnpm-store/
 dist/
-build/
+/build/
 .turbo/
 .agents/tmp/
 *.tsbuildinfo
@@ -9,6 +9,7 @@ build/
 .DS_Store
 coverage/
 apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
 
 
 # APM dependencies

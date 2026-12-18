@@ -3,7 +3,10 @@ use std::process::{Command, Stdio};
 
 #[cfg(target_os = "macos")]
 fn escape_applescript(input: &str) -> String {
-    input.replace('\\', "\\\\").replace('"', "\\\"")
+    input
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
 }
 
 pub fn send_macos_notification(title: &str, subtitle: &str, message: &str) {
