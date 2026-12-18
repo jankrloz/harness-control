@@ -1,7 +1,7 @@
 class HarnessControl < Formula
   desc "Unified visibility dashboard and orchestration wrapper across AI coding harnesses"
   homepage "https://github.com/jankrloz/harness-control"
-  version "0.3.0"
+  version "0.4.0"
   license "MIT"
 
   depends_on "node"
@@ -13,6 +13,6 @@ class HarnessControl < Formula
   end
 
   test do
-    assert_match "0.3.0", shell_output("#{bin}/harness-control --version")
+    assert_match "0.4.0", shell_output("#{bin}/harness-control --version")
   end
 end
