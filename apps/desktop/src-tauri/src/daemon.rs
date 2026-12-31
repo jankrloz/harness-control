@@ -134,7 +134,7 @@ pub fn spawn_daemon() -> Option<Child> {
     None
 }
 
-pub fn kill_daemon(app: &AppHandle) {
+pub fn kill_daemon(app: &AppHandle, force_external: bool) {
     let state = app.state::<DaemonProcess>();
     if let Ok(mut guard) = state.0.lock() {
         if let Some(mut proc) = guard.take() {
@@ -144,15 +144,19 @@ pub fn kill_daemon(app: &AppHandle) {
     };
 
     #[cfg(unix)]
-    if let Ok(output) = Command::new("lsof").args(["-ti", "tcp:4318"]).output() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for line in stdout.lines() {
-            let pid = line.trim();
-            if !pid.is_empty() {
-                let _ = Command::new("kill").args(["-TERM", pid]).status();
+    if force_external {
+        if let Ok(output) = Command::new("lsof").args(["-ti", "tcp:4318"]).output() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let pid = line.trim();
+                if !pid.is_empty() {
+                    let _ = Command::new("kill").args(["-TERM", pid]).status();
+                }
             }
         }
     }
+    #[cfg(not(unix))]
+    let _ = force_external;
 }
 
 pub fn ensure_daemon_running(app: &AppHandle) {

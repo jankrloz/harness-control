@@ -10,9 +10,17 @@ pub struct HealthResponse {
     #[serde(default)]
     pub version: String,
     #[serde(default)]
+    pub last_scan_at: Option<String>,
+    #[serde(default)]
     pub outdated_count: usize,
     #[serde(default)]
     pub broken_hooks_count: usize,
+    #[serde(default)]
+    pub notifications_count: usize,
+    #[serde(default)]
+    pub unread_notifications_count: usize,
+    #[serde(default)]
+    pub rescan_in_progress: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -22,6 +30,8 @@ pub struct NotificationItem {
     pub kind: String,
     #[serde(default)]
     pub title: String,
+    #[serde(default)]
+    pub item_id: String,
     #[serde(default)]
     pub item_name: String,
     #[serde(default)]
@@ -38,7 +48,37 @@ pub struct NotificationsResponse {
     #[serde(default)]
     pub broken_hooks_count: usize,
     #[serde(default)]
+    pub broken_symlinks_count: usize,
+    #[serde(default)]
     pub items: Vec<NotificationItem>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfigResponse {
+    #[serde(default = "default_true")]
+    pub desktop_notifications_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_outdated: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_broken_hooks: bool,
+    #[serde(default)]
+    pub notify_on_broken_symlinks: bool,
+}
+
+impl Default for AppConfigResponse {
+    fn default() -> Self {
+        Self {
+            desktop_notifications_enabled: true,
+            notify_on_outdated: true,
+            notify_on_broken_hooks: true,
+            notify_on_broken_symlinks: false,
+        }
+    }
 }
 
 fn decode_chunked_body(raw: &[u8]) -> Option<Vec<u8>> {
@@ -111,13 +151,23 @@ fn http_request(method: &str, path: &str, body: Option<&str>, timeout_ms: u64) -
 }
 
 pub fn fetch_health() -> Option<HealthResponse> {
-    let body = http_request("GET", "/api/health", None, 2000)?;
+    let body = http_request("GET", "/api/health?client=desktop", None, 2000)?;
     serde_json::from_str::<HealthResponse>(&body).ok()
 }
 
 pub fn fetch_notifications() -> Option<NotificationsResponse> {
-    let body = http_request("GET", "/api/notifications", None, 3000)?;
+    let body = http_request("GET", "/api/notifications?client=desktop", None, 3000)?;
     serde_json::from_str::<NotificationsResponse>(&body).ok()
+}
+
+pub fn fetch_config() -> Option<AppConfigResponse> {
+    let body = http_request("GET", "/api/config", None, 2000)?;
+    serde_json::from_str::<AppConfigResponse>(&body).ok()
+}
+
+pub fn update_desktop_notifications(enabled: bool) -> bool {
+    let body = format!(r#"{{"desktopNotificationsEnabled":{enabled}}}"#);
+    http_request("PUT", "/api/config", Some(&body), 3000).is_some()
 }
 
 pub fn trigger_rescan() -> bool {
