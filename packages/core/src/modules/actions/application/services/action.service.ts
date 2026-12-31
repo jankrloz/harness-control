@@ -307,16 +307,33 @@ export class ActionService {
       );
       switch (skill.provenance.owningManager) {
         case "apm": {
-          for (const env of envs) {
-            const envKey = env ? JSON.stringify(env) : "";
-            const key = `${req.scope === "all" ? "apm:all" : `apm:${targetId}`}:${envKey}`;
+          const hasGlobal =
+            skill.exposures.some((e) => e.scope === "global") || skill.projectPaths.length === 0;
+          if (hasGlobal) {
+            for (const env of envs) {
+              const envKey = env ? JSON.stringify(env) : "";
+              const key = `${req.scope === "all" ? "apm:all:global" : `apm:${targetId}:global`}:${envKey}`;
+              if (!seenManagerBatches.has(key)) {
+                seenManagerBatches.add(key);
+                commands.push({
+                  command: "apm",
+                  args:
+                    req.scope === "all" ? ["update", "-g", "-y"] : ["update", targetId, "-g", "-y"],
+                  ...(env ? { env } : {}),
+                  description: `Upgrade ${req.scope === "all" ? "all APM packages" : targetId} (global) via APM`,
+                });
+              }
+            }
+          }
+          for (const projectRoot of Array.from(new Set(skill.projectPaths))) {
+            const key = `${req.scope === "all" ? "apm:all:project" : `apm:${targetId}:project`}:${projectRoot}`;
             if (!seenManagerBatches.has(key)) {
               seenManagerBatches.add(key);
               commands.push({
                 command: "apm",
-                args: req.scope === "all" ? ["update"] : ["update", targetId],
-                ...(env ? { env } : {}),
-                description: `Upgrade ${req.scope === "all" ? "all APM packages" : targetId} via APM`,
+                args: req.scope === "all" ? ["update", "-y"] : ["update", targetId, "-y"],
+                cwd: projectRoot,
+                description: `Upgrade ${req.scope === "all" ? "all APM packages" : targetId} in ${projectRoot} via APM`,
               });
             }
           }
@@ -505,7 +522,7 @@ export class ActionService {
       if (mgr === "apm") {
         commands.push({
           command: "apm",
-          args: isGlobal ? ["update", "-g"] : ["update"],
+          args: isGlobal ? ["update", "-g", "-y"] : ["update", "-y"],
           ...(profileEnv ? { env: profileEnv } : {}),
           description: `Upgrade '${req.name}' (${req.kind}) via APM`,
         });

@@ -14,8 +14,14 @@ const execFileAsync = promisify(execFile);
 
 function matchesHookItem(item: Record<string, unknown>, edit: HookEditSpec): boolean {
   if (!edit.command) return false;
-  const cmd = typeof item["command"] === "string" ? item["command"] : "";
-  return cmd === edit.command;
+  const cmd = typeof item["command"] === "string" ? item["command"].trim() : "";
+  if (!cmd) return false;
+  if (cmd === edit.command) return true;
+  const args = Array.isArray(item["args"])
+    ? item["args"].filter((a): a is string => typeof a === "string").join(" ")
+    : "";
+  const fullCmd = args ? `${cmd} ${args}` : cmd;
+  return fullCmd === edit.command;
 }
 
 function mutateHookArray(
@@ -85,11 +91,14 @@ function mutateHookArray(
 function applyJsonHookEdit(
   root: Record<string, unknown>,
   edit: HookEditSpec,
-): Record<string, unknown> {
+): { updated: Record<string, unknown>; changed: boolean } {
   if ("enabled" in root && !("hooks" in root)) {
     return {
-      ...root,
-      enabled: edit.mode !== "disable" && edit.mode !== "remove",
+      updated: {
+        ...root,
+        enabled: edit.mode !== "disable" && edit.mode !== "remove",
+      },
+      changed: true,
     };
   }
 
@@ -99,7 +108,7 @@ function applyJsonHookEdit(
       : null;
 
   if (!hooksObj) {
-    return root;
+    return { updated: root, changed: false };
   }
 
   const existingDisabled =
@@ -134,21 +143,29 @@ function applyJsonHookEdit(
     }
   }
 
-  if (!anyChanged) return root;
+  if (!anyChanged) return { updated: root, changed: false };
 
   const updated: Record<string, unknown> = { ...root, hooks: hooksObj };
   if (Object.keys(existingDisabled).length > 0) {
     updated["_disabledHooks"] = existingDisabled;
   }
-  return updated;
+  return { updated, changed: true };
 }
 
 export class ShellExecutor implements CommandExecutorPort {
   async executeCommand(cmd: PlannedCommand): Promise<CommandExecutionRecord> {
     try {
+      const env =
+        cmd.command === "apm" || cmd.env
+          ? {
+              ...process.env,
+              ...(cmd.command === "apm" ? { CI: "1" } : {}),
+              ...cmd.env,
+            }
+          : undefined;
       const { stdout, stderr } = await execFileAsync(cmd.command, [...cmd.args], {
         ...(cmd.cwd ? { cwd: cmd.cwd } : {}),
-        ...(cmd.env ? { env: { ...process.env, ...cmd.env } } : {}),
+        ...(env ? { env } : {}),
         timeout: 60_000,
       });
       return {
@@ -208,7 +225,15 @@ export class ShellExecutor implements CommandExecutorPort {
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
           throw new Error(`Expected JSON object in '${change.path}'`);
         }
-        const updated = applyJsonHookEdit(parsed as Record<string, unknown>, change.hookEdit);
+        const { updated, changed } = applyJsonHookEdit(
+          parsed as Record<string, unknown>,
+          change.hookEdit,
+        );
+        if (!changed) {
+          throw new Error(
+            `No matching hook entry found in '${change.path}' for event '${change.hookEdit.event ?? "*"}' and command '${change.hookEdit.command ?? ""}'`,
+          );
+        }
         await fs.writeFile(change.path, `${JSON.stringify(updated, null, 2)}\n`, "utf8");
         break;
       }

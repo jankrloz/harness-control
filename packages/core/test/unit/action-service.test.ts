@@ -455,4 +455,143 @@ describe("ActionService", () => {
     ]);
     expect(updatedJson._disabledHooks.PreToolUse[0]?.command).toBe("/missing/bin/dead-hook");
   });
+
+  it("passes -y (and -g/cwd) on APM upgrades for skills and primitives", () => {
+    const executor = makeExecutor();
+    const service = new ActionService(executor);
+
+    const hybridApmSkill: SkillRecord = {
+      ...apmSkill,
+      exposures: [
+        ...apmSkill.exposures,
+        {
+          harnessId: "claude",
+          scope: "project",
+          path: "/proj/a/.claude/skills/apm-skill",
+          skillFilePath: "/proj/a/.claude/skills/apm-skill/SKILL.md",
+          linkType: "symlink-healthy",
+        },
+      ],
+      projectPaths: ["/proj/a", "/proj/a"],
+      projectCount: 1,
+    };
+
+    const singleUpgrade = service.previewUpgrade([hybridApmSkill], {
+      scope: "skill",
+      skillId: "acme/apm-skill",
+    });
+    expect(
+      singleUpgrade.commands.map(
+        (c) => `${c.command} ${c.args.join(" ")}${c.cwd ? ` @${c.cwd}` : ""}`,
+      ),
+    ).toEqual(["apm update acme/apm-skill -g -y", "apm update acme/apm-skill -y @/proj/a"]);
+
+    const allUpgrade = service.previewUpgrade([hybridApmSkill], {
+      scope: "all",
+    });
+    expect(
+      allUpgrade.commands.map(
+        (c) => `${c.command} ${c.args.join(" ")}${c.cwd ? ` @${c.cwd}` : ""}`,
+      ),
+    ).toEqual(["apm update -g -y", "apm update -y @/proj/a"]);
+
+    const globalPrimitiveUpgrade = service.previewPrimitiveAction({
+      action: "upgrade",
+      kind: "mcp",
+      name: "context7",
+      harnessId: "claude",
+      owningManager: "apm",
+      scope: "global",
+    });
+    expect(globalPrimitiveUpgrade.commands.map((c) => `${c.command} ${c.args.join(" ")}`)).toEqual([
+      "apm update -g -y",
+    ]);
+
+    const projectPrimitiveUpgrade = service.previewPrimitiveAction({
+      action: "upgrade",
+      kind: "mcp",
+      name: "context7",
+      harnessId: "claude",
+      owningManager: "apm",
+      scope: "project",
+    });
+    expect(projectPrimitiveUpgrade.commands.map((c) => `${c.command} ${c.args.join(" ")}`)).toEqual(
+      ["apm update -y"],
+    );
+  });
+
+  it("removes JSON hook matching command + args and fails when no hook matches", async () => {
+    const dir = await makeTempDir();
+    const settingsPath = path.join(dir, "settings.json");
+    const initial = {
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: "Grep|Glob|Bash",
+            hooks: [
+              {
+                type: "command",
+                command: "/missing/bin/codebase-memory-mcp",
+                args: ["hook-augment"],
+                timeout: 5,
+              },
+            ],
+          },
+          {
+            matcher: "Bash",
+            hooks: [{ type: "command", command: "bash keep-me.sh" }],
+          },
+        ],
+      },
+    };
+    await fs.writeFile(settingsPath, `${JSON.stringify(initial, null, 2)}\n`, "utf8");
+
+    const realService = new ActionService(new ShellExecutor());
+    const removeRes = await realService.executeHookCleanup({
+      targets: [
+        {
+          hookId: "claude:hook:PreToolUse:codebase-memory:test",
+          name: "codebase-memory",
+          harnessId: "claude",
+          path: settingsPath,
+          owningManager: "manual",
+          event: "PreToolUse",
+          matcher: "Grep|Glob|Bash",
+          command: "/missing/bin/codebase-memory-mcp hook-augment",
+        },
+      ],
+      mode: "remove",
+      confirmManual: true,
+    });
+
+    expect(removeRes.success).toBe(true);
+    const updatedJson = JSON.parse(await fs.readFile(settingsPath, "utf8")) as {
+      hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }> };
+    };
+    expect(updatedJson.hooks.PreToolUse).toEqual([
+      {
+        matcher: "Bash",
+        hooks: [{ type: "command", command: "bash keep-me.sh" }],
+      },
+    ]);
+
+    const missingRes = await realService.executeHookCleanup({
+      targets: [
+        {
+          hookId: "claude:hook:PreToolUse:missing:test",
+          name: "missing",
+          harnessId: "claude",
+          path: settingsPath,
+          owningManager: "manual",
+          event: "PreToolUse",
+          command: "/does/not/exist hook-augment",
+        },
+      ],
+      mode: "remove",
+      confirmManual: true,
+    });
+
+    expect(missingRes.success).toBe(false);
+    expect(missingRes.errors[0]).toContain("No matching hook entry found");
+  });
 });
