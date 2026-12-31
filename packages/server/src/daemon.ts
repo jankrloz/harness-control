@@ -53,9 +53,11 @@ export async function startDaemon(
         `harness-controld v${SERVER_VERSION} listening on http://${DEFAULT_DAEMON_HOST}:${info.port}`,
       );
       runtime.startScheduler();
-      void runtime.rescan({ emitDesktopNotification: true }).catch(() => {
-        // Initial warmup scan errors are non-fatal
-      });
+      void runtime
+        .rescan({ emitDesktopNotification: true, includeUsageMetrics: false })
+        .catch(() => {
+          // Initial warmup scan errors are non-fatal
+        });
     },
   );
 

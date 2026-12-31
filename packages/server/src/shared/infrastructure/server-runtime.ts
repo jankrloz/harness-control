@@ -124,7 +124,10 @@ export interface ServerRuntime {
   readonly app: Hono;
   readonly startScheduler: () => void;
   readonly stopScheduler: () => void;
-  readonly rescan: (opts?: { emitDesktopNotification?: boolean }) => Promise<DaemonRescanResponse>;
+  readonly rescan: (opts?: {
+    emitDesktopNotification?: boolean;
+    includeUsageMetrics?: boolean;
+  }) => Promise<DaemonRescanResponse>;
 }
 
 export interface RuntimeInfrastructureDeps {
@@ -160,7 +163,12 @@ export interface ServerRuntimeContext {
   readonly ensureNotifications: (refresh?: boolean) => Promise<NotificationsCacheResult>;
   readonly rebuildNotificationsFromCache: () => OutdatedNotification;
   readonly invalidateCaches: (opts?: { usage?: boolean }) => void;
-  readonly rescan: (opts?: { emitDesktopNotification?: boolean }) => Promise<DaemonRescanResponse>;
+  readonly markDesktopClientSeen: () => void;
+  readonly isDesktopClientActive: () => boolean;
+  readonly rescan: (opts?: {
+    emitDesktopNotification?: boolean;
+    includeUsageMetrics?: boolean;
+  }) => Promise<DaemonRescanResponse>;
   readonly startScheduler: () => void;
   readonly stopScheduler: () => void;
   readonly onConfigUpdated: () => Promise<void>;
@@ -228,6 +236,15 @@ export function createRuntimeContext(
   let activeScanIntervalMs =
     deps.scanIntervalMs ?? parseEnvIntervalMs() ?? DEFAULT_SCAN_INTERVAL_MS;
   let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  let lastDesktopClientSeenMs = 0;
+
+  function markDesktopClientSeen(): void {
+    lastDesktopClientSeenMs = Date.now();
+  }
+
+  function isDesktopClientActive(): boolean {
+    return lastDesktopClientSeenMs > 0 && Date.now() - lastDesktopClientSeenMs < 120_000;
+  }
 
   function invalidateCaches(opts?: { usage?: boolean }): void {
     cachedSnapshot = null;
@@ -358,21 +375,40 @@ export function createRuntimeContext(
   }
 
   async function rescan(
-    opts: { emitDesktopNotification?: boolean } = {},
+    opts: { emitDesktopNotification?: boolean; includeUsageMetrics?: boolean } = {},
   ): Promise<DaemonRescanResponse> {
     if (rescanInFlight) return rescanInFlight;
 
     const run = (async () => {
-      const [{ snapshot, harnesses }, apm, primitives] = await Promise.all([
-        ensureSnapshot(true),
-        ensureApm(true),
-        ensurePrimitives(true),
-        ensureUsageMetrics(true),
-      ]);
+      const scanTasks: [
+        Promise<InventoryCacheResult>,
+        Promise<ApmSnapshot>,
+        Promise<PrimitivesSnapshot>,
+        ...Promise<unknown>[],
+      ] = [ensureSnapshot(true), ensureApm(true), ensurePrimitives(true)];
+      if (opts.includeUsageMetrics) {
+        scanTasks.push(ensureUsageMetrics(true));
+      }
+      const [{ snapshot, harnesses }, apm, primitives] = await Promise.all(scanTasks);
       const notifications = rebuildNotificationsFromCache();
+      let shouldEmit = Boolean(opts.emitDesktopNotification) && desktopNotificationsEnabled;
+      if (shouldEmit) {
+        if (isDesktopClientActive()) {
+          shouldEmit = false;
+        } else {
+          try {
+            const cfg = await configStore.loadConfig();
+            if (cfg.desktopNotificationsEnabled === false) {
+              shouldEmit = false;
+            }
+          } catch {
+            // Keep default shouldEmit when config cannot be read
+          }
+        }
+      }
       const newNotificationsCount = await notificationEngine.notifyIfNeeded(
         notifications,
-        Boolean(opts.emitDesktopNotification) && desktopNotificationsEnabled,
+        shouldEmit,
         desktopNotifier,
       );
       const brokenHooksCount = primitives.hooks.filter(isHookBroken).length;
@@ -418,7 +454,7 @@ export function createRuntimeContext(
     activeScanIntervalMs = intervalMs;
     if (schedulerTimer) clearInterval(schedulerTimer);
     schedulerTimer = setInterval(() => {
-      void rescan({ emitDesktopNotification: true }).catch(() => {
+      void rescan({ emitDesktopNotification: true, includeUsageMetrics: false }).catch(() => {
         // Periodic background scan errors should never terminate the daemon
       });
     }, intervalMs);
@@ -494,6 +530,8 @@ export function createRuntimeContext(
     ensureNotifications,
     rebuildNotificationsFromCache,
     invalidateCaches,
+    markDesktopClientSeen,
+    isDesktopClientActive,
     rescan,
     startScheduler,
     stopScheduler,

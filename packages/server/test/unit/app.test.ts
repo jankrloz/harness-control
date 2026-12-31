@@ -734,4 +734,56 @@ describe("server API", () => {
     expect(count3).toBe(1);
     expect(calls).toHaveLength(2);
   });
+
+  it("merges partial PUT /api/config updates without dropping existing fields", async () => {
+    const { app } = makeTestHarness();
+    const putRes = await app.request("/api/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ desktopNotificationsEnabled: false, maxScanDepth: 6 }),
+    });
+    expect(putRes.status).toBe(200);
+    const putBody = (await putRes.json()) as {
+      saved: boolean;
+      config: {
+        maxScanDepth: number;
+        desktopNotificationsEnabled: boolean;
+        workspaceRoots: string[];
+      };
+    };
+    expect(putBody.saved).toBe(true);
+    expect(putBody.config.desktopNotificationsEnabled).toBe(false);
+    expect(putBody.config.maxScanDepth).toBe(6);
+    expect(putBody.config.workspaceRoots.length).toBeGreaterThan(0);
+
+    const getRes = await app.request("/api/config");
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as {
+      maxScanDepth: number;
+      desktopNotificationsEnabled: boolean;
+    };
+    expect(getBody.desktopNotificationsEnabled).toBe(false);
+    expect(getBody.maxScanDepth).toBe(6);
+  });
+
+  it("suppresses daemon desktop notifications when desktop app client is active or disabled in config", async () => {
+    const { runtime, app, getCounts } = makeTestHarness();
+
+    // Mark desktop app client as recently active
+    const healthRes = await app.request("/api/health?client=desktop");
+    expect(healthRes.status).toBe(200);
+
+    await runtime.rescan({ emitDesktopNotification: true });
+    expect(getCounts().desktopNotifications).toHaveLength(0);
+
+    // Fresh runtime with desktopNotificationsEnabled: false suppresses even without active client
+    const disabledHarness = makeTestHarness();
+    await disabledHarness.app.request("/api/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ desktopNotificationsEnabled: false }),
+    });
+    await disabledHarness.runtime.rescan({ emitDesktopNotification: true });
+    expect(disabledHarness.getCounts().desktopNotifications).toHaveLength(0);
+  });
 });

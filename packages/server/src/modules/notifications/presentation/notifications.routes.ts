@@ -14,6 +14,9 @@ const ackNotificationsSchema = z.object({
 
 export function registerNotificationsRoutes(app: Hono, ctx: ServerRuntimeContext): void {
   app.get("/api/notifications", async (c) => {
+    if (c.req.query("client") === "desktop") {
+      ctx.markDesktopClientSeen();
+    }
     const refresh = c.req.query("refresh") === "true";
     const { notifications } = await ctx.ensureNotifications(refresh);
     return c.json(notifications);
