@@ -5,6 +5,7 @@ import type {
   CleanupPreviewResponse,
   CleanupQueueItem,
   DryRunPreview,
+  HarnessManagerConfig,
   PrimitivesSnapshot,
   SessionDetail,
   SessionSummary,
@@ -104,6 +105,9 @@ export const daemonClient = {
     ),
   revealPath: (targetPath: string) =>
     apiPost<{ ok: boolean }>("/api/system/reveal", { path: targetPath }),
+  getConfig: () => apiGet<HarnessManagerConfig>("/api/config"),
+  saveConfig: (patch: Partial<HarnessManagerConfig>) =>
+    apiPut<{ saved: true; config: HarnessManagerConfig }>("/api/config", patch),
   getUsageMetrics: () => apiGet<UsageDashboardSnapshot>("/api/usage-metrics"),
   getProfiles: () => apiGet<ProfilesResponse>("/api/profiles"),
   saveProfiles: (profiles: readonly HarnessProfileConfig[]) =>

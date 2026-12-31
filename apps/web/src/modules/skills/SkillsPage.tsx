@@ -4,7 +4,9 @@ import { HarnessIcon } from "@shared/components/HarnessIcon";
 import { SortIcon } from "@shared/components/SortIcon";
 import { SourceIcon } from "@shared/components/SourceIcon";
 import { ActionMenu } from "@shared/components/ui/action-menu";
+import { ContextMenuPortal, useContextMenu } from "@shared/components/ui/context-menu";
 import { FilterSelect } from "@shared/components/ui/filter-select";
+import { daemonClient } from "@shared/api/daemon-client";
 import type { HealthFilter, SortColumn, SortDirection } from "@shared/contracts/contracts";
 import { navigateWithTransition } from "@shared/lib/navigation";
 import { collator } from "@shared/lib/utils";
@@ -120,8 +122,61 @@ export function SkillsPage({
 }: SkillsPageProps) {
   const [groupBy, setGroupBy] = useState<"none" | "source" | "manager" | "harness">("none");
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const { menu: contextMenu, openContextMenu, closeContextMenu } = useContextMenu();
   const searchId = useId();
   const invCaptionId = useId();
+
+  const buildSkillContextItems = (skill: SkillRecord) => {
+    const firstPath = skill.exposures[0]?.path;
+    return [
+      {
+        id: "inspect",
+        label: "Inspect",
+        icon: <FileText size={13} />,
+        onSelect: () => onSelectSkill(skill.id),
+      },
+      {
+        id: "upgrade",
+        label: "Upgrade",
+        icon: <ArrowUpCircle size={13} />,
+        onSelect: () => void onOpenUpgrade("skill", skill.id),
+      },
+      {
+        id: "copy-id",
+        label: "Copy Skill ID",
+        icon: <Copy size={13} />,
+        onSelect: () => void navigator.clipboard?.writeText(skill.id),
+      },
+      ...(firstPath
+        ? [
+            {
+              id: "reveal",
+              label: "Reveal in Finder",
+              icon: <FolderGit2 size={13} />,
+              onSelect: () => void daemonClient.revealPath(firstPath),
+            },
+          ]
+        : []),
+      ...(skill.provenance.owningManager !== "apm"
+        ? [
+            {
+              id: "migrate",
+              label: "Migrate to APM",
+              icon: <Boxes size={13} />,
+              onSelect: () => void onOpenMigrate([skill.id]),
+            },
+          ]
+        : []),
+      {
+        id: "remove",
+        label: "Remove",
+        icon: <Trash2 size={13} />,
+        tone: "danger" as const,
+        separatorBefore: true,
+        onSelect: () => void onOpenRemoveSkill(skill),
+      },
+    ];
+  };
 
   const groupedSkills = useMemo(() => {
     if (groupBy === "none") return null;
@@ -151,6 +206,7 @@ export function SkillsPage({
         className="discover-card"
         style={{ cursor: "pointer" }}
         onClick={() => onSelectSkill(skill.id)}
+        onContextMenu={(e) => openContextMenu(e, buildSkillContextItems(skill))}
       >
         <div className="discover-card-head">
           <div>
@@ -570,7 +626,13 @@ export function SkillsPage({
                           <table>
                             <tbody>
                               {groupItems.map((sk) => (
-                                <tr key={sk.id} onClick={() => onSelectSkill(sk.id)}>
+                                <tr
+                                  key={sk.id}
+                                  onClick={() => onSelectSkill(sk.id)}
+                                  onContextMenu={(e) =>
+                                    openContextMenu(e, buildSkillContextItems(sk))
+                                  }
+                                >
                                   <td>
                                     <strong>{sk.name}</strong>
                                   </td>
@@ -679,6 +741,7 @@ export function SkillsPage({
                     <tr
                       key={skill.id}
                       data-selected={isSelected}
+                      onContextMenu={(e) => openContextMenu(e, buildSkillContextItems(skill))}
                       onClick={() =>
                         navigateWithTransition(
                           () => onSelectSkill(isSelected ? null : skill.id),
@@ -912,6 +975,7 @@ export function SkillsPage({
           onOpenRemoveExposure={onOpenRemoveExposure}
         />
       )}
+      <ContextMenuPortal menu={contextMenu} onClose={closeContextMenu} />
     </div>
   );
 }

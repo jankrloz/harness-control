@@ -1,3 +1,4 @@
+import { ContextMenuPortal, useContextMenu } from "@shared/components/ui/context-menu";
 import { ModalDialog } from "@shared/components/ui/modal-dialog";
 import type {
   NotificationItem,
@@ -10,18 +11,20 @@ import {
   Bell,
   Check,
   CheckCheck,
+  Copy,
   ExternalLink,
   Link2Off,
   RefreshCw,
   Wrench,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export interface NotificationsCenterProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly notifications: OutdatedNotification | null;
   readonly rescanning: boolean;
+  readonly initialKindFilter?: NotificationKind | "all";
   readonly onRescan: () => Promise<void>;
   readonly onAcknowledge: (req: { ids?: string[]; all?: boolean }) => Promise<void>;
   readonly onInspectItem: (item: NotificationItem) => void;
@@ -64,13 +67,21 @@ export function NotificationsCenterDrawer({
   onOpenChange,
   notifications,
   rescanning,
+  initialKindFilter,
   onRescan,
   onAcknowledge,
   onInspectItem,
   onUpgradeItem,
 }: NotificationsCenterProps) {
-  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
+  const [kindFilter, setKindFilter] = useState<KindFilter>(initialKindFilter ?? "all");
   const [showAcknowledged, setShowAcknowledged] = useState(false);
+  const { menu: contextMenu, openContextMenu, closeContextMenu } = useContextMenu();
+
+  useEffect(() => {
+    if (open && initialKindFilter) {
+      setKindFilter(initialKindFilter);
+    }
+  }, [initialKindFilter, open]);
 
   const items = useMemo(() => {
     const raw = notifications?.items ?? [];
@@ -192,6 +203,55 @@ export function NotificationsCenterDrawer({
                 <div
                   key={item.id}
                   className="panel"
+                  onContextMenu={(e) =>
+                    openContextMenu(e, [
+                      {
+                        id: "inspect",
+                        label: "Inspect",
+                        icon:
+                          item.kind === "broken-hook" ? (
+                            <Wrench size={13} />
+                          ) : (
+                            <ExternalLink size={13} />
+                          ),
+                        onSelect: () => {
+                          onInspectItem(item);
+                          onOpenChange(false);
+                        },
+                      },
+                      ...(isUpgradeable
+                        ? [
+                            {
+                              id: "upgrade",
+                              label: "Upgrade",
+                              icon: <ArrowUpCircle size={13} />,
+                              onSelect: () => onUpgradeItem(item),
+                            },
+                          ]
+                        : []),
+                      ...(!item.acknowledged
+                        ? [
+                            {
+                              id: "ack",
+                              label: "Acknowledge",
+                              icon: <Check size={13} />,
+                              onSelect: () => void onAcknowledge({ ids: [item.id] }),
+                            },
+                          ]
+                        : []),
+                      ...(item.path
+                        ? [
+                            {
+                              id: "copy-path",
+                              label: "Copy Path",
+                              icon: <Copy size={13} />,
+                              separatorBefore: true,
+                              onSelect: () => void navigator.clipboard?.writeText(item.path!),
+                            },
+                          ]
+                        : []),
+                    ])
+                  }
                   style={{
                     padding: "10px 12px",
                     display: "flex",
@@ -278,6 +338,7 @@ export function NotificationsCenterDrawer({
           </div>
         )}
       </div>
+      <ContextMenuPortal menu={contextMenu} onClose={closeContextMenu} />
     </ModalDialog>
   );
 }

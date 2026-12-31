@@ -1,3 +1,4 @@
+import { ContextMenuPortal, useContextMenu } from "@shared/components/ui/context-menu";
 import type { ApmDependency, ApmManifestRecord, ApmSnapshot } from "@shared/contracts/contracts";
 import {
   AlertTriangle,
@@ -6,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   FolderGit2,
   FolderOpen,
   Globe,
@@ -27,6 +29,7 @@ export function ApmView({ apmData, loading, onRefresh, onRevealPath, onUpgradeAp
   const [scopeFilter, setScopeFilter] = useState<"all" | "user" | "project">("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "outdated" | "lockfile">("all");
   const [collapsedManifests, setCollapsedManifests] = useState<Set<string>>(() => new Set());
+  const { menu: contextMenu, openContextMenu, closeContextMenu } = useContextMenu();
 
   const manifests = useMemo(() => {
     const raw = apmData?.manifests ?? [];
@@ -271,7 +274,32 @@ export function ApmView({ apmData, loading, onRefresh, onRevealPath, onUpgradeAp
                           const latestRef =
                             dep.latestVersion ?? dep.latestCommit?.slice(0, 7) ?? "—";
                           return (
-                            <tr key={`${m.id}:${dep.source}:${dep.virtualPath ?? dep.name}`}>
+                            <tr
+                              key={`${m.id}:${dep.source}:${dep.virtualPath ?? dep.name}`}
+                              onContextMenu={(e) =>
+                                openContextMenu(e, [
+                                  {
+                                    id: "upgrade",
+                                    label: "Upgrade",
+                                    icon: <ArrowUpCircle size={13} />,
+                                    onSelect: () => onUpgradeApm(dep),
+                                  },
+                                  {
+                                    id: "copy-source",
+                                    label: "Copy Source",
+                                    icon: <Copy size={13} />,
+                                    onSelect: () => void navigator.clipboard?.writeText(dep.source),
+                                  },
+                                  {
+                                    id: "reveal-manifest",
+                                    label: "Reveal Manifest",
+                                    icon: <FolderOpen size={13} />,
+                                    separatorBefore: true,
+                                    onSelect: () => void onRevealPath(m.manifestPath),
+                                  },
+                                ])
+                              }
+                            >
                               <td>
                                 <strong>{dep.name}</strong>
                                 {dep.virtualPath && (
@@ -324,6 +352,7 @@ export function ApmView({ apmData, loading, onRefresh, onRevealPath, onUpgradeAp
           })}
         </div>
       )}
+      <ContextMenuPortal menu={contextMenu} onClose={closeContextMenu} />
     </div>
   );
 }

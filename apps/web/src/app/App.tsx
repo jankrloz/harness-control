@@ -28,6 +28,7 @@ import { PrimitivesPage } from "@modules/primitives/PrimitivesPage";
 import { ProfilesManagerModal } from "@modules/profiles/ProfilesManagerModal";
 import { ProjectsPage } from "@modules/projects/ProjectsPage";
 import { SessionsPage } from "@modules/sessions/SessionsPage";
+import { SettingsModal } from "@modules/settings/SettingsModal";
 import { SkillsPage } from "@modules/skills/SkillsPage";
 import { SourcesPage } from "@modules/sources/SourcesPage";
 import { UsagePage } from "@modules/usage/UsagePage";
@@ -42,6 +43,7 @@ import type {
   HealthFilter,
   HooksResponse,
   NotificationItem,
+  NotificationKind,
   OutdatedNotification,
   PreviewModalState,
   PrimitiveActionRequest,
@@ -90,6 +92,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Sun,
   Trash2,
@@ -105,7 +108,14 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<ViewId>("home");
-  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      const saved = window.localStorage.getItem("hc-theme");
+      return saved === "light" || saved === "dark" ? saved : "dark";
+    } catch {
+      return "dark";
+    }
+  });
   const [search, setSearch] = useState("");
   const [harnessSearch, setHarnessSearch] = useState("");
   const [collapsedSidebarSections, setCollapsedSidebarSections] = useState<
@@ -145,6 +155,10 @@ export function App() {
   const [apmLoading, setApmLoading] = useState(false);
   const [notificationsData, setNotificationsData] = useState<OutdatedNotification | null>(null);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationsInitialKind, setNotificationsInitialKind] = useState<
+    NotificationKind | "all"
+  >("all");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [rescanningNotifications, setRescanningNotifications] = useState(false);
   const [primitiveTab, setPrimitiveTab] = useState<PrimitiveTabId>("mcp");
   const [selectedPrimitive, setSelectedPrimitive] = useState<SelectedPrimitive | null>(null);
@@ -161,8 +175,15 @@ export function App() {
   const installDialogRef = useRef<HTMLDialogElement>(null);
   const installProjectId = useId();
 
+  const lastNotifFingerprintRef = useRef<string | null>(null);
+
   useEffect(() => {
     document.documentElement.dataset["theme"] = theme;
+    try {
+      window.localStorage.setItem("hc-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
   }, [theme]);
 
   useEffect(() => {
@@ -213,17 +234,34 @@ export function App() {
 
   useEffect(() => {
     void load(false);
-    const timer = setInterval(() => {
+
+    const pollOnce = () => {
+      if (document.hidden) return;
       void daemonClient
         .getStatus()
-        .then(setDaemonStatus)
+        .then((status) => {
+          setDaemonStatus(status);
+          const fp = `${status.lastScanAt ?? ""}:${status.notificationsCount ?? 0}:${status.unreadNotificationsCount ?? 0}`;
+          if (lastNotifFingerprintRef.current !== fp) {
+            lastNotifFingerprintRef.current = fp;
+            void daemonClient
+              .getNotifications(false)
+              .then(setNotificationsData)
+              .catch(() => undefined);
+          }
+        })
         .catch(() => setDaemonStatus(null));
-      void daemonClient
-        .getNotifications(false)
-        .then(setNotificationsData)
-        .catch(() => undefined);
-    }, 15_000);
-    return () => clearInterval(timer);
+    };
+
+    const timer = setInterval(pollOnce, 15_000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) pollOnce();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [load]);
 
   useEffect(() => {
@@ -366,7 +404,22 @@ export function App() {
       const parts = raw.split("/").map(decodeURIComponent);
       const root = parts[0];
       if (root === "outdated" || root === "notifications") {
+        const sub = parts[1];
+        if (
+          sub === "outdated-skill" ||
+          sub === "outdated-apm" ||
+          sub === "broken-hook" ||
+          sub === "broken-symlink"
+        ) {
+          setNotificationsInitialKind(sub);
+        } else {
+          setNotificationsInitialKind("all");
+        }
         setNotificationsOpen(true);
+        return;
+      }
+      if (root === "settings") {
+        setSettingsOpen(true);
         return;
       }
       if (root === "profiles") {
@@ -1466,9 +1519,22 @@ export function App() {
                 <UserCog size={13} aria-hidden="true" />
                 <span>Profiles ({profilesData?.profiles.length ?? profileList.length})</span>
               </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="Open settings"
+                title="Settings"
+              >
+                <Settings size={13} aria-hidden="true" />
+                <span>Settings</span>
+              </button>
               <NotificationsCenterButton
                 notifications={notificationsData}
-                onClick={() => setNotificationsOpen(true)}
+                onClick={() => {
+                  setNotificationsInitialKind("all");
+                  setNotificationsOpen(true);
+                }}
               />
               {view === "inventory" && (
                 <div className="chip-group" role="group" aria-label="Layout mode">
@@ -2079,11 +2145,29 @@ export function App() {
           }}
         />
 
+        <SettingsModal
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          theme={theme}
+          onThemeChange={setTheme}
+          onLoadConfig={() => daemonClient.getConfig()}
+          onSaveConfig={async (patch) => {
+            const res = await daemonClient.saveConfig(patch);
+            void load(true);
+            return res.config;
+          }}
+          onStatusMessage={(msg) => {
+            setBanner(msg);
+            setLiveAnnouncement(msg);
+          }}
+        />
+
         <NotificationsCenterDrawer
           open={notificationsOpen}
           onOpenChange={setNotificationsOpen}
           notifications={notificationsData}
           rescanning={rescanningNotifications}
+          initialKindFilter={notificationsInitialKind}
           onRescan={async () => {
             setRescanningNotifications(true);
             try {

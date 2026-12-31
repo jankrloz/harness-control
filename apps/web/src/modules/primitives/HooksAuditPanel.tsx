@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   FileText,
   FolderOpen,
   Link2Off,
@@ -14,6 +15,7 @@ import {
 import { useMemo, useState } from "react";
 import { HarnessIcon } from "@shared/components/HarnessIcon";
 import { ActionMenu } from "@shared/components/ui/action-menu";
+import { ContextMenuPortal, useContextMenu } from "@shared/components/ui/context-menu";
 import { FilterSelect } from "@shared/components/ui/filter-select";
 import { ModalDialog } from "@shared/components/ui/modal-dialog";
 import type {
@@ -95,6 +97,7 @@ export function HooksAuditPanel({
   } | null>(null);
   const [confirmManual, setConfirmManual] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const { menu: contextMenu, openContextMenu, closeContextMenu } = useContextMenu();
 
   const rawHooks = hooksResponse?.hooks ?? fallbackHooks;
 
@@ -193,7 +196,46 @@ export function HooksAuditPanel({
     const checked = selectedIds.has(item.id);
 
     return (
-      <tr key={item.id} onClick={() => onInspectHook(item)}>
+      <tr
+        key={item.id}
+        onClick={() => onInspectHook(item)}
+        onContextMenu={(e) =>
+          openContextMenu(e, [
+            {
+              id: "inspect",
+              label: "Inspect",
+              icon: <FileText size={13} />,
+              onSelect: () => onInspectHook(item),
+            },
+            {
+              id: "copy-cmd",
+              label: "Copy Command",
+              icon: <Copy size={13} />,
+              onSelect: () => void navigator.clipboard?.writeText(command),
+            },
+            {
+              id: "reveal",
+              label: "Reveal Config",
+              icon: <FolderOpen size={13} />,
+              onSelect: () => void onRevealPath(configPath),
+            },
+            {
+              id: "disable",
+              label: "Disable",
+              icon: <PauseCircle size={13} />,
+              separatorBefore: true,
+              onSelect: () => void openCleanupModal([toCleanupTarget(item)], "disable"),
+            },
+            {
+              id: "remove",
+              label: "Remove",
+              icon: <Trash2 size={13} />,
+              tone: "danger",
+              onSelect: () => void openCleanupModal([toCleanupTarget(item)], "remove"),
+            },
+          ])
+        }
+      >
         <td style={{ width: 32 }} onClick={(e) => e.stopPropagation()}>
           <input
             type="checkbox"
@@ -660,6 +702,7 @@ export function HooksAuditPanel({
           </div>
         )}
       </ModalDialog>
+      <ContextMenuPortal menu={contextMenu} onClose={closeContextMenu} />
     </div>
   );
 }
