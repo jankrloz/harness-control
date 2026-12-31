@@ -55,8 +55,8 @@ export async function collectFilesRecursive(
   maxDepth: number,
   ext: string,
   predicate?: (fullPath: string, name: string) => boolean,
-): Promise<Array<{ file: string; mtimeMs: number }>> {
-  const out: Array<{ file: string; mtimeMs: number }> = [];
+): Promise<Array<{ file: string; mtimeMs: number; size: number }>> {
+  const out: Array<{ file: string; mtimeMs: number; size: number }> = [];
   const walk = async (cur: string, depth: number): Promise<void> => {
     if (depth > maxDepth) return;
     let entries;
@@ -74,7 +74,7 @@ export async function collectFilesRecursive(
         if (predicate && !predicate(full, e.name)) continue;
         try {
           const st = await fs.stat(full);
-          out.push({ file: full, mtimeMs: st.mtimeMs });
+          out.push({ file: full, mtimeMs: st.mtimeMs, size: st.size });
         } catch {
           // Ignore unreadable or broken symlink
         }

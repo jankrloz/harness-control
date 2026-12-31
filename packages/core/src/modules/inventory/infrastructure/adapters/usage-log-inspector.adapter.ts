@@ -78,8 +78,8 @@ async function collectRecentJsonlFiles(
   rootDir: string,
   maxDepth: number,
   maxFiles: number,
-): Promise<Array<{ path: string; mtimeMs: number }>> {
-  const found: Array<{ path: string; mtimeMs: number }> = [];
+): Promise<Array<{ path: string; mtimeMs: number; size: number }>> {
+  const found: Array<{ path: string; mtimeMs: number; size: number }> = [];
 
   const walk = async (dir: string, depth: number): Promise<void> => {
     if (depth > maxDepth) return;
@@ -97,7 +97,7 @@ async function collectRecentJsonlFiles(
         if (isIgnoredTranscriptPath(full)) continue;
         try {
           const st = await fs.stat(full);
-          found.push({ path: full, mtimeMs: st.mtimeMs });
+          found.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
         } catch {
           // ignore unreadable
         }
@@ -110,10 +110,17 @@ async function collectRecentJsonlFiles(
   return found.slice(0, maxFiles);
 }
 
+interface CachedTranscriptSkills {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly skills: readonly string[];
+}
+
 export class UsageLogInspector implements SkillUsagePort {
   private readonly homeOverride?: string;
   private readonly profiles?: readonly UsageInspectorProfileRef[];
   private readonly maxFilesPerSource: number;
+  private readonly fileCache = new Map<string, CachedTranscriptSkills>();
 
   constructor(homeOrOptions?: string | UsageInspectorOptions) {
     if (typeof homeOrOptions === "string") {
@@ -171,35 +178,52 @@ export class UsageLogInspector implements SkillUsagePort {
       string,
       { lastUsedMs: number; activationCount: number; lastHarness: string }
     >();
+    const activeFiles = new Set<string>();
 
     for (const src of sources) {
       const files = await collectRecentJsonlFiles(src.dir, src.depth, this.maxFilesPerSource);
       for (const file of files) {
-        let content: string;
-        try {
-          content = await fs.readFile(file.path, "utf8");
-        } catch {
-          continue;
-        }
+        activeFiles.add(file.path);
+        const cacheKey = `${src.harness}:${file.path}`;
+        const cached = this.fileCache.get(cacheKey);
+        let skillsInFile: readonly string[];
 
-        const seenInFile = new Set<string>();
-        for (const match of content.matchAll(SKILL_MD_PATH_RE)) {
-          if (match[1]) addNormalizedSkillKeys(seenInFile, match[1]);
-        }
-        for (const match of content.matchAll(CLAUDE_SKILL_CALL_RE)) {
-          if (match[1]) addNormalizedSkillKeys(seenInFile, match[1]);
-        }
-        if (src.harness === "codex") {
-          for (const match of content.matchAll(CODEX_SKILL_MENTION_RE)) {
-            const rawToken = match[1];
-            if (!rawToken) continue;
-            const normalized = normalizeSkillKey(rawToken);
-            if (!normalized || IGNORED_DOLLAR_TOKENS.has(normalized)) continue;
-            addNormalizedSkillKeys(seenInFile, rawToken);
+        if (cached && cached.mtimeMs === file.mtimeMs && cached.size === file.size) {
+          skillsInFile = cached.skills;
+        } else {
+          let content: string;
+          try {
+            content = await fs.readFile(file.path, "utf8");
+          } catch {
+            continue;
           }
+
+          const seenInFile = new Set<string>();
+          for (const match of content.matchAll(SKILL_MD_PATH_RE)) {
+            if (match[1]) addNormalizedSkillKeys(seenInFile, match[1]);
+          }
+          for (const match of content.matchAll(CLAUDE_SKILL_CALL_RE)) {
+            if (match[1]) addNormalizedSkillKeys(seenInFile, match[1]);
+          }
+          if (src.harness === "codex") {
+            for (const match of content.matchAll(CODEX_SKILL_MENTION_RE)) {
+              const rawToken = match[1];
+              if (!rawToken) continue;
+              const normalized = normalizeSkillKey(rawToken);
+              if (!normalized || IGNORED_DOLLAR_TOKENS.has(normalized)) continue;
+              addNormalizedSkillKeys(seenInFile, rawToken);
+            }
+          }
+
+          skillsInFile = Array.from(seenInFile);
+          this.fileCache.set(cacheKey, {
+            mtimeMs: file.mtimeMs,
+            size: file.size,
+            skills: skillsInFile,
+          });
         }
 
-        for (const skillName of seenInFile) {
+        for (const skillName of skillsInFile) {
           const cur = usage.get(skillName) ?? {
             lastUsedMs: 0,
             activationCount: 0,
@@ -212,6 +236,14 @@ export class UsageLogInspector implements SkillUsagePort {
           }
           usage.set(skillName, cur);
         }
+      }
+    }
+
+    for (const key of this.fileCache.keys()) {
+      const sepIdx = key.indexOf(":");
+      const filePath = sepIdx >= 0 ? key.slice(sepIdx + 1) : key;
+      if (!activeFiles.has(filePath)) {
+        this.fileCache.delete(key);
       }
     }
 

@@ -291,9 +291,36 @@ export class ApmScanner implements ApmScannerPort {
     const userManifest = await parseManifestAtDir(userApmDir, "user", checkOutdated, warnings);
     if (userManifest) manifests.push(userManifest);
 
-    for (const projDir of projectDirs) {
-      if (path.resolve(projDir) === path.resolve(userApmDir)) continue;
-      const rec = await parseManifestAtDir(projDir, "project", checkOutdated, warnings);
+    const filteredProjectDirs = projectDirs.filter(
+      (projDir) => path.resolve(projDir) !== path.resolve(userApmDir),
+    );
+    const projectResults: Array<ApmManifestRecord | null> = Array.from(
+      { length: filteredProjectDirs.length },
+      () => null,
+    );
+    const concurrency = 3;
+    let nextIdx = 0;
+
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        if (idx >= filteredProjectDirs.length) break;
+        projectResults[idx] = await parseManifestAtDir(
+          filteredProjectDirs[idx]!,
+          "project",
+          checkOutdated,
+          warnings,
+        );
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(concurrency, filteredProjectDirs.length) }, () =>
+      worker(),
+    );
+    await Promise.all(workers);
+
+    for (const rec of projectResults) {
       if (rec) manifests.push(rec);
     }
 

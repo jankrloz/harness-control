@@ -43,6 +43,18 @@ export class ConfigStore implements ConfigPort {
           parsed.daemonScanIntervalMinutes > 0
             ? parsed.daemonScanIntervalMinutes
             : 30,
+        desktopNotificationsEnabled:
+          typeof parsed.desktopNotificationsEnabled === "boolean"
+            ? parsed.desktopNotificationsEnabled
+            : true,
+        notifyOnOutdated:
+          typeof parsed.notifyOnOutdated === "boolean" ? parsed.notifyOnOutdated : true,
+        notifyOnBrokenHooks:
+          typeof parsed.notifyOnBrokenHooks === "boolean" ? parsed.notifyOnBrokenHooks : true,
+        notifyOnBrokenSymlinks:
+          typeof parsed.notifyOnBrokenSymlinks === "boolean"
+            ? parsed.notifyOnBrokenSymlinks
+            : false,
       };
     } catch {
       return {
@@ -52,6 +64,10 @@ export class ConfigStore implements ConfigPort {
         maxScanDepth: 4,
         checkRemoteUpdates: false,
         daemonScanIntervalMinutes: 30,
+        desktopNotificationsEnabled: true,
+        notifyOnOutdated: true,
+        notifyOnBrokenHooks: true,
+        notifyOnBrokenSymlinks: false,
       };
     }
   }

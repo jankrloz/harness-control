@@ -23,6 +23,15 @@ import {
   type SessionSourceRoot,
 } from "../helpers/session-transcript.helper.js";
 
+interface CachedUsageRecords {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly records: readonly ParsedUsageLine[];
+}
+
+const MAX_USAGE_FILE_CACHE = 512;
+const usageFileCache = new Map<string, CachedUsageRecords>();
+
 export async function scanUsageMetrics(
   homeOrOptions?: string | ScanUsageMetricsOptions,
 ): Promise<UsageDashboardSnapshot> {
@@ -75,7 +84,7 @@ export async function scanUsageMetrics(
 
   const filesByHarness = new Map<
     HarnessId,
-    Array<{ file: string; mtimeMs: number; harness: HarnessId }>
+    Array<{ file: string; mtimeMs: number; size: number; harness: HarnessId }>
   >();
   for (const r of roots) {
     const found = await collectFilesRecursive(r.dir, r.depth, r.ext, r.predicate);
@@ -87,7 +96,8 @@ export async function scanUsageMetrics(
     filesByHarness.set(r.harness, bucket);
   }
 
-  const recentFiles: Array<{ file: string; mtimeMs: number; harness: HarnessId }> = [];
+  const recentFiles: Array<{ file: string; mtimeMs: number; size: number; harness: HarnessId }> =
+    [];
   for (const bucket of filesByHarness.values()) {
     bucket.sort((a, b) => b.mtimeMs - a.mtimeMs);
     recentFiles.push(...bucket.slice(0, maxFilesPerHarness));
@@ -204,7 +214,18 @@ export async function scanUsageMetrics(
     });
   };
 
+  const activeFiles = new Set<string>();
   for (const item of recentFiles) {
+    const cacheKey = `${item.harness}:${item.file}`;
+    activeFiles.add(cacheKey);
+    const cached = usageFileCache.get(cacheKey);
+    if (cached && cached.mtimeMs === item.mtimeMs && cached.size === item.size) {
+      for (const rec of cached.records) {
+        recordUsage(item.harness, item.mtimeMs, rec);
+      }
+      continue;
+    }
+
     let raw: string;
     try {
       raw = await fs.readFile(item.file, "utf8");
@@ -256,11 +277,21 @@ export async function scanUsageMetrics(
       }
     }
 
-    for (const rec of fileDeduped.values()) {
+    const fileRecords: ParsedUsageLine[] = [...fileDeduped.values(), ...fileAnon];
+    if (usageFileCache.size >= MAX_USAGE_FILE_CACHE) {
+      const oldestKey = usageFileCache.keys().next().value;
+      if (oldestKey !== undefined) usageFileCache.delete(oldestKey);
+    }
+    usageFileCache.set(cacheKey, { mtimeMs: item.mtimeMs, size: item.size, records: fileRecords });
+
+    for (const rec of fileRecords) {
       recordUsage(item.harness, item.mtimeMs, rec);
     }
-    for (const rec of fileAnon) {
-      recordUsage(item.harness, item.mtimeMs, rec);
+  }
+
+  for (const key of usageFileCache.keys()) {
+    if (!activeFiles.has(key)) {
+      usageFileCache.delete(key);
     }
   }
 

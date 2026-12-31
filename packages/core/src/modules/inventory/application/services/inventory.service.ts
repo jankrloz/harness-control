@@ -80,17 +80,37 @@ export class InventoryService {
       grouped.set(key, list);
     }
 
-    const skills: SkillRecord[] = [];
-    for (const [key, rawExposures] of grouped.entries()) {
-      const cliMatches = cliByName.get(key) ?? [];
-      const skill = await this.buildSkillRecord(
-        rawExposures,
-        cliMatches,
-        config.checkRemoteUpdates,
-      );
-      const usage = usageMap.get(skill.name.toLowerCase()) ?? usageMap.get(key);
-      skills.push(usage ? { ...skill, usage } : skill);
-    }
+    const groupedEntries = Array.from(grouped.entries());
+    const builtSkills: Array<SkillRecord | undefined> = Array.from(
+      { length: groupedEntries.length },
+      () => undefined,
+    );
+    const concurrency = 8;
+    let nextIndex = 0;
+
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const idx = nextIndex;
+        nextIndex += 1;
+        if (idx >= groupedEntries.length) break;
+        const [key, rawExposures] = groupedEntries[idx]!;
+        const cliMatches = cliByName.get(key) ?? [];
+        const skill = await this.buildSkillRecord(
+          rawExposures,
+          cliMatches,
+          config.checkRemoteUpdates,
+        );
+        const usage = usageMap.get(skill.name.toLowerCase()) ?? usageMap.get(key);
+        builtSkills[idx] = usage ? { ...skill, usage } : skill;
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(concurrency, groupedEntries.length) }, () =>
+      worker(),
+    );
+    await Promise.all(workers);
+
+    const skills: SkillRecord[] = builtSkills.filter((s): s is SkillRecord => s !== undefined);
 
     for (const [key, cliEntries] of cliByName.entries()) {
       if (grouped.has(key)) continue;

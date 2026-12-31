@@ -7,6 +7,10 @@ export interface HarnessManagerConfig {
   readonly maxScanDepth: number;
   readonly checkRemoteUpdates: boolean;
   readonly daemonScanIntervalMinutes?: number;
+  readonly desktopNotificationsEnabled?: boolean;
+  readonly notifyOnOutdated?: boolean;
+  readonly notifyOnBrokenHooks?: boolean;
+  readonly notifyOnBrokenSymlinks?: boolean;
 }
 
 export interface ConfigPort {
